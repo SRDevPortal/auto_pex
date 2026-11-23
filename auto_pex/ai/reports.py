@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+from contextlib import contextmanager
 from pathlib import Path
 
 import frappe
@@ -13,7 +14,10 @@ from pypdf.errors import PdfReadError
 
 from auto_pex.ai.schema import TEXT, TEXT_LIST, DraftError, object_schema
 
-READER_VERSION = "encounter-reports-v1"
+READER_VERSION = "encounter-reports-v2-clinical-scope"
+PAYMENT_PROOF_FIELDS = frozenset({"mmp_payment_proof", "sr_payment_proof", "sr_pe_payment_proof"})
+PAYMENT_TABLES = frozenset({"enc_multi_payments"})
+PAYMENT_DOCTYPES = frozenset({"SR Multi Mode Payment", "SR Patient Payment View"})
 MAX_FILES = 20
 MAX_FILE_BYTES = 10 * 1024 * 1024
 MAX_TOTAL_BYTES = 40 * 1024 * 1024
@@ -47,15 +51,24 @@ EXTRACTION_SCHEMA = object_schema(
 )
 
 
-def _attachment_refs(doc):
+def _attachment_refs(doc, *, payment_proofs=False):
 	"""Only inspect fields visible to this user, including report child tables."""
 	refs = []
 	for field in doc.meta.fields:
+		payment = field.fieldname in PAYMENT_PROOF_FIELDS or field.fieldname in PAYMENT_TABLES
 		if field.fieldtype in ("Attach", "Attach Image") and doc.get(field.fieldname):
-			refs.append({"url": doc.get(field.fieldname), "field": field.fieldname, "row": ""})
+			if payment == payment_proofs:
+				refs.append({"url": doc.get(field.fieldname), "field": field.fieldname, "row": ""})
 		elif field.fieldtype == "Table":
 			for row in doc.get(field.fieldname) or []:
 				for child_field in row.meta.fields:
+					is_payment = (
+						payment
+						or row.doctype in PAYMENT_DOCTYPES
+						or child_field.fieldname in PAYMENT_PROOF_FIELDS
+					)
+					if is_payment != payment_proofs:
+						continue
 					if child_field.fieldtype in ("Attach", "Attach Image") and row.get(child_field.fieldname):
 						refs.append(
 							{
@@ -63,12 +76,36 @@ def _attachment_refs(doc):
 								"field": field.fieldname,
 								"row": row.name,
 								"child_doctype": row.doctype,
+								"child_field": child_field.fieldname,
 								"report_date": str(row.get("report_date") or ""),
 								"report_type": row.get("report_type") or "",
 								"notes": row.get("notes") or "",
 							}
 						)
 	return refs
+
+
+@contextmanager
+def report_source(references, file_ids=()):
+	"""Attach safe source identifiers to both validation and application failures."""
+	try:
+		yield
+	except Exception as exc:
+		details = {
+			"references": [
+				{
+					key: ref[key]
+					for key in ("encounter", "field", "row", "child_doctype", "child_field")
+					if key in ref
+				}
+				for ref in references
+			],
+			"file_ids": list(file_ids),
+		}
+		if isinstance(exc, DraftError):
+			exc = DraftError(f"{exc} Source: {json.dumps(details, ensure_ascii=False)}")
+		exc.report_failure = details
+		raise exc
 
 
 def read_file(doc):
@@ -130,6 +167,8 @@ def manifest(encounter, context, local_history=True):
 	if local_history:
 		names.extend(source["id"] for source in context["previous"])
 	files = {}
+	sources = []
+	payment_urls = set()
 	for name in sorted(set(names)):
 		doc = frappe.get_doc("Patient Encounter", name)
 		doc.check_permission("read")
@@ -137,15 +176,25 @@ def manifest(encounter, context, local_history=True):
 			raise DraftError("An attachment source belongs to a different patient.")
 		doc.apply_fieldlevel_read_permissions()
 		refs = _attachment_refs(doc)
+		payment_urls.update(ref["url"] for ref in _attachment_refs(doc, payment_proofs=True))
+		sources.append((name, refs))
+	clinical_urls = {ref["url"] for _, refs in sources for ref in refs}
+	for name, refs in sources:
 		# Enumerate only attachments of an already-authorized encounter; check every File below.
 		attached = frappe.get_all(
 			"File",
 			filters={"attached_to_doctype": "Patient Encounter", "attached_to_name": name, "is_folder": 0},
-			fields=["name"],
+			fields=["name", "file_url", "attached_to_field"],
 			order_by="name",
-			limit_page_length=MAX_FILES + 1,
+			# Apply the clinical limit after excluding proofs, so proofs cannot hide later reports.
+			limit_page_length=0,
 		)
 		for row in attached:
+			if row.get("file_url") not in clinical_urls and (
+				row.get("attached_to_field") in PAYMENT_PROOF_FIELDS | PAYMENT_TABLES
+				or row.get("file_url") in payment_urls
+			):
+				continue
 			files.setdefault(row.name, []).append({"encounter": name, "field": "attachments", "row": ""})
 		for ref in refs:
 			matches = frappe.get_all(
@@ -155,9 +204,10 @@ def manifest(encounter, context, local_history=True):
 				limit_page_length=MAX_FILES + 1,
 			)
 			if len(matches) > MAX_FILES:
-				raise DraftError(
-					"Too many File records refer to the same report. Reattach a unique report file."
-				)
+				with report_source([{"encounter": name, **ref}]):
+					raise DraftError(
+						"Too many File records refer to the same report. Reattach a unique report file."
+					)
 			# Frappe can reuse one physical upload through distinct File records. Prefer the
 			# record owned by this reference instead of treating another encounter's copy
 			# as an ambiguity. Never select a different patient's or unrelated file.
@@ -183,9 +233,14 @@ def manifest(encounter, context, local_history=True):
 			]
 			allowed = next((group for group in groups if group), [])
 			if len(allowed) != 1:
-				raise DraftError(
-					"A report field has a missing, ambiguous or differently attached File record. Reattach the report to this encounter."
-				)
+				# Do not disclose unrelated File IDs returned by the URL lookup.
+				visible_ids = [
+					row.name for row in matches if frappe.has_permission("File", "read", doc=row.name)
+				]
+				with report_source([{"encounter": name, **ref}], visible_ids):
+					raise DraftError(
+						"A report field has a missing, ambiguous or differently attached File record. Reattach the report to this encounter."
+					)
 			files.setdefault(allowed[0].name, []).append(
 				{"encounter": name, **{key: value for key, value in ref.items() if key != "url"}}
 			)
@@ -195,10 +250,11 @@ def manifest(encounter, context, local_history=True):
 		)
 	result, total_bytes, total_pages = [], 0, 0
 	for name, references in sorted(files.items()):
-		doc = frappe.get_doc("File", name)
-		check_source(doc, references)
-		content = read_file(doc)
-		mime, pages = inspect_file(content)
+		with report_source(references, [name]):
+			doc = frappe.get_doc("File", name)
+			check_source(doc, references)
+			content = read_file(doc)
+			mime, pages = inspect_file(content)
 		total_bytes += len(content)
 		total_pages += pages
 		if total_bytes > MAX_TOTAL_BYTES or total_pages > MAX_TOTAL_PAGES:
@@ -241,30 +297,31 @@ def extract(context, settings, persist):
 
 	context["report_extractions"] = []
 	for source in context.get("attached_reports", []):
-		doc = frappe.get_doc("File", source["file_id"])
-		check_source(doc, source["references"])
-		content = read_file(doc)
-		if hashlib.sha256(content).hexdigest() != source["sha256"]:
-			raise DraftError("An attached report changed before it could be read. Regenerate the draft.")
-		result, response_id, usage = provider.extract_report(source, content, settings)
-		context["report_extractions"].append(
-			{
-				"id": source["id"],
-				"sha256": source["sha256"],
-				"reader_version": READER_VERSION,
-				"model": settings.model,
-				"response_id": response_id,
-				"usage": usage,
-				"result": result,
-			}
-		)
-		# Preserve even an unreadable/partial extraction for clinician review; never draft from it.
-		persist()
-		validate_extraction(result, source["pages"])
-		if len(json.dumps(context, default=str)) > 150_000:
-			raise DraftError(
-				"Clinical history plus report text is too large. Reduce the history range; nothing was truncated."
+		with report_source(source["references"], [source["file_id"]]):
+			doc = frappe.get_doc("File", source["file_id"])
+			check_source(doc, source["references"])
+			content = read_file(doc)
+			if hashlib.sha256(content).hexdigest() != source["sha256"]:
+				raise DraftError("An attached report changed before it could be read. Regenerate the draft.")
+			result, response_id, usage = provider.extract_report(source, content, settings)
+			context["report_extractions"].append(
+				{
+					"id": source["id"],
+					"sha256": source["sha256"],
+					"reader_version": READER_VERSION,
+					"model": settings.model,
+					"response_id": response_id,
+					"usage": usage,
+					"result": result,
+				}
 			)
+			# Preserve even an unreadable/partial extraction for clinician review; never draft from it.
+			persist()
+			validate_extraction(result, source["pages"])
+			if len(json.dumps(context, default=str)) > 150_000:
+				raise DraftError(
+					"Clinical history plus report text is too large. Reduce the history range; nothing was truncated."
+				)
 
 
 def warnings(context):

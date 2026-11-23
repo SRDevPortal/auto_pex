@@ -6,7 +6,12 @@ import frappe
 from frappe.utils import add_days, getdate
 
 from auto_pex.ai import investigations
-from auto_pex.ai.pasted_catalog import additional_ids, validate_mapping, validate_settings_content
+from auto_pex.ai.pasted_catalog import (
+	MAX_MEDICINES,
+	additional_ids,
+	validate_mapping,
+	validate_settings_content,
+)
 from auto_pex.ai.provider import request_json, validate_url
 from auto_pex.ai.schema import NOTE_FIELDS, RX_FIELDS, TABLES, DraftError
 
@@ -181,7 +186,7 @@ def normalize_history(data, encounter, history_days=None, history_limit=None):
 		) from None
 
 
-def fetch_history(encounter, settings):
+def fetch_history(encounter, settings, *, persist_context=None):
 	if settings.history_source == "Remote read-only API":
 		validate_url(settings.history_url)
 		authorization = settings.get_password("history_authorization", raise_exception=False)
@@ -210,7 +215,11 @@ def fetch_history(encounter, settings):
 	context["investigation_source"] = settings.history_source
 	local = settings.history_source == "Local read-only API"
 	context["report_scope"] = "current-and-history" if local else "current-local-only"
+	if persist_context:
+		persist_context(context)
 	context["attached_reports"] = reports.manifest(encounter, context, local_history=local)
+	if persist_context:
+		persist_context(context)
 	return context
 
 
@@ -235,8 +244,8 @@ def medication_catalog(context, settings):
 	}
 	names.update(additional_ids(settings))
 	names.update(mapped)
-	if len(names) > 150:
-		raise DraftError("The medication catalog exceeds 150 medications.")
+	if len(names) > MAX_MEDICINES:
+		raise DraftError(f"The medication catalog exceeds {MAX_MEDICINES} medications.")
 	identifiers = {name.casefold(): name for name in names}
 	for row in pasted:
 		code = row.get("code", "").casefold()

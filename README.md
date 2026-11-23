@@ -226,7 +226,7 @@ No real patient data needs to leave the site to run the automated tests:
 
 ```bash
 ./env/bin/python -m unittest auto_pex.ai.test_followup -v
-./env/bin/python -m unittest auto_pex.ai.test_catalog_requirements auto_pex.ai.test_investigations auto_pex.ai.test_reports -v
+./env/bin/python -m unittest auto_pex.ai.test_catalog_requirements auto_pex.ai.test_investigations auto_pex.ai.test_reports auto_pex.ai.test_report_scope -v
 bench --site YOUR_SITE execute auto_pex.ai.test_site_integration.run
 ```
 
@@ -320,6 +320,24 @@ must be readable by the generation user. Files belonging to a different patient 
 are rejected. Arbitrary external URLs are never downloaded; upload the original file to this ERP site.
 With remote history, only the current local encounter's attachments are available; a mandatory review warning
 states that remote prior attachments were not read. Remote history cannot supply arbitrary file URLs.
+
+Payment proofs in `enc_multi_payments`, the SR payment child doctypes and the known
+`mmp_payment_proof`, `sr_payment_proof` and legacy `sr_pe_payment_proof` fields are excluded.
+Sidebar files are also excluded when their field linkage or URL identifies them as payment proofs.
+An explicit clinical attachment reference takes precedence when a file serves both purposes. Filenames
+are not used to classify files. Unclassified sidebar files continue to be validated as reports.
+Payment proofs do not consume the clinical report limit; missing clinical reports still stop generation.
+
+Configuration is saved before history retrieval, and authorized context is saved before attachment
+validation. Failed drafts retain the available snapshots plus a `failure` entry in context JSON containing
+the stage, target encounter, error type and available source encounter/field/row/File IDs. Credentials,
+attachment URLs and unknown exception response bodies are excluded from failure diagnostics.
+
+The clinical-scope update uses prompt version `followup-v6-clinical-report-scope` and reader version
+`encounter-reports-v2-clinical-scope`. Deploy the same app revision to web and worker processes and
+restart both. Regenerate pending drafts after deployment; old failed drafts remain audit records.
+No schema migration or payment-proof data repair is required for this change. The saved configuration
+records the shared 150-medicine catalog limit separately from the per-prescription medicine limit.
 
 PDFs (including scanned PDFs), JPEG, PNG and WebP images use the configured model through the
 [Responses PDF input](https://developers.openai.com/api/docs/guides/file-inputs) and

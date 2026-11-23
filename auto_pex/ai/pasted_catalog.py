@@ -6,7 +6,7 @@ import json
 
 import frappe
 
-from auto_pex.ai.schema import TABLES, DraftError
+from auto_pex.ai.schema import PROMPT_VERSION, TABLES, DraftError
 
 MAX_CATALOG_BYTES = 500_000
 MAX_INSTRUCTION_BYTES = 200_000
@@ -60,7 +60,7 @@ def parse_catalog(text):
 				codes.add(code)
 			rows.append(row)
 			if len(rows) > MAX_MEDICINES:
-				raise DraftError("The medication catalog exceeds 150 medications.")
+				raise DraftError(f"The medication catalog exceeds {MAX_MEDICINES} medications.")
 		if not rows:
 			raise DraftError("Catalog CSV contains a header but no medicines.")
 		ids = {row["medication_id"].casefold(): row["medication_id"] for row in rows}
@@ -108,7 +108,7 @@ def validate_settings_content(settings, *, require_content=False):
 			"Populate the medicine catalog and prescription instructions before generating AI drafts."
 		)
 	if len({row["medication_id"] for row in rows} | additional_ids(settings)) > MAX_MEDICINES:
-		raise DraftError("The combined medication catalog exceeds 150 medications.")
+		raise DraftError(f"The combined medication catalog exceeds {MAX_MEDICINES} medications.")
 	return rows
 
 
@@ -119,6 +119,10 @@ def audit_configuration(settings, instructions):
 	return json.dumps(
 		{
 			"model": settings.model,
+			"prompt_version": PROMPT_VERSION,
+			"catalog_limit": MAX_MEDICINES,
+			"max_medications": settings.get("max_medications"),
+			"history_source": settings.get("history_source"),
 			"prescribing_constraints": settings.get("prescribing_constraints") or "",
 			"medicine_catalog": settings.get("medicine_catalog") or "",
 			"instructions_sent": instructions,

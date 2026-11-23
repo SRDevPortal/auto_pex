@@ -334,6 +334,35 @@ def _check_attached_reports(prefix, current):
 						"attached_to_name": parent,
 					}
 				).db_insert()
+			# Synthetic versions of missing/mislinked historical payment proofs and a
+			# sidebar proof with no clinical reference. None has readable report bytes.
+			payment_type = frappe.get_meta("Patient Encounter").get_field("enc_multi_payments").options
+			for index, suffix in enumerate(("MISSING", "MISLINKED"), start=1):
+				frappe.get_doc(
+					{
+						"doctype": payment_type,
+						"name": prefix + "-PAYMENT-" + suffix,
+						"parent": prefix + "-PREVIOUS",
+						"parenttype": "Patient Encounter",
+						"parentfield": "enc_multi_payments",
+						"idx": index,
+						"mmp_payment_proof": "/private/files/" + prefix + "-" + suffix + ".pdf",
+					}
+				).db_insert()
+			for suffix, parent in (("MISLINKED", "new-patient-encounter-test"), ("SIDEBAR", current)):
+				frappe.get_doc(
+					{
+						"doctype": "File",
+						"name": prefix + "-FILE-" + suffix,
+						"file_name": suffix + ".pdf",
+						"file_url": "/private/files/" + prefix + "-" + suffix + ".pdf",
+						"is_private": 1,
+						"is_folder": 0,
+						"attached_to_doctype": "Patient Encounter",
+						"attached_to_name": parent,
+						"attached_to_field": "mmp_payment_proof",
+					}
+				).db_insert()
 			doc = frappe.get_doc("Patient Encounter", current)
 			config = frappe.get_single("Auto Pex AI Settings")
 			config.history_source = "Local read-only API"
@@ -358,6 +387,7 @@ def _check_attached_reports(prefix, current):
 			config.history_source = "Remote read-only API"
 			assert len(reports.manifest(doc, clinical, local_history=False)) == 1
 		return {
+			"payment_proofs_excluded_clinical_reports_preserved": "passed",
 			"encounter_report_files_and_patient_scope": "passed",
 			"report_extraction_audit": "passed",
 			"report_file_bytes_freshness": "passed",

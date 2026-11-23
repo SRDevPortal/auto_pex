@@ -116,6 +116,7 @@ class ReportTests(Base):
 		with (
 			patch.object(frappe, "get_doc", side_effect=get_doc),
 			patch.object(frappe, "get_all", side_effect=get_all),
+			patch.object(frappe, "has_permission", return_value=False),
 			patch.object(reports, "read_file", return_value=pdf()) as read,
 		):
 			before = reports.manifest(doc, context())

@@ -29,7 +29,7 @@ RX_FIELDS = (
 	"auto_pex_dispensing_quantity",
 	"auto_pex_dispensing_uom",
 )
-PROMPT_VERSION = "followup-v5-encounter-reports"
+PROMPT_VERSION = "followup-v6-clinical-report-scope"
 
 
 def object_schema(properties):

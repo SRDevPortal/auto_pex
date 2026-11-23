@@ -534,7 +534,7 @@ class WorkflowTests(Base):
 		):
 			workflow.generate_draft("DRAFT")
 		self.assertEqual(draft.status, "Failed")
-		self.assertEqual(draft.failure_reason, "History unavailable")
+		self.assertEqual(draft.failure_reason, "[history; encounter=CURRENT] History unavailable")
 		doc.save.assert_not_called()
 
 	def test_approval_requires_registered_clinician_and_resolved_warnings(self):

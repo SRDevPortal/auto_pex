@@ -253,6 +253,8 @@ def generate_draft(draft_name):
 	"""Background-only entry point. Network calls run outside row locks and transactions."""
 	initial = frappe.get_doc(DRAFT, draft_name)
 	previous_user = frappe.session.user
+	stage = "authorization"
+	configuration = None
 	try:
 		frappe.set_user(initial.requested_by)
 		check_reviewer()
@@ -265,11 +267,25 @@ def generate_draft(draft_name):
 			settings = get_settings()
 			doc = frappe.get_doc("Patient Encounter", draft.encounter)
 			doc.check_permission("write")
+			stage = "configuration"
+			if settings:
+				configuration = audit_configuration(settings, provider.instructions_for(settings))
+				draft.configuration_json = configuration
 			_current(draft, settings, doc)
 			draft.status = "Generating"
 			_persist(draft)
 			frappe.db.commit()
-			context = history.fetch_history(doc, settings)
+
+			def persist_context(value):
+				nonlocal stage
+				stage = "attachment_validation"
+				draft.context_json = json.dumps(value, default=str)
+				_persist(draft)
+				frappe.db.commit()
+
+			stage = "history"
+			context = history.fetch_history(doc, settings, persist_context=persist_context)
+			stage = "catalog_validation"
 			validate_settings_content(settings, require_content=True)
 			catalog = history.medication_catalog(context, settings)
 			digest = context_hash(context, catalog)
@@ -277,7 +293,6 @@ def generate_draft(draft_name):
 			draft.context_json = json.dumps(context, default=str)
 			draft.catalog_json = json.dumps(catalog, default=str)
 			draft.context_hash = digest
-			draft.configuration_json = audit_configuration(settings, provider.instructions_for(settings))
 			_persist(draft)
 			frappe.db.commit()
 
@@ -286,8 +301,10 @@ def generate_draft(draft_name):
 				_persist(draft)
 				frappe.db.commit()
 
+			stage = "report_extraction"
 			reports.extract(context, settings, persist_reports)
 			if context.get("attached_reports"):
+				stage = "source_revalidation"
 				frappe.db.rollback()
 				fresh_doc = frappe.get_doc("Patient Encounter", draft.encounter)
 				_current(draft, get_settings(), fresh_doc)
@@ -297,10 +314,13 @@ def generate_draft(draft_name):
 						"Clinical records or reports changed while reports were read. Regenerate the draft."
 					)
 				frappe.db.rollback()
+			stage = "generation"
 			proposal, response_id, usage = provider.generate(context, catalog, settings)
+			stage = "proposal_validation"
 			validate_proposal(proposal, history.source_ids(context), settings.max_medications)
 			history.validate_catalog(proposal, catalog)
 			# Use fresh DB reads after the external request (MariaDB repeatable-read snapshot).
+			stage = "source_revalidation"
 			frappe.db.rollback()
 			fresh_doc = frappe.get_doc("Patient Encounter", draft.encounter)
 			latest = history.fetch_history(fresh_doc, settings)
@@ -319,6 +339,7 @@ def generate_draft(draft_name):
 			settings = get_settings()
 			_current(draft, settings, doc)
 			doc.check_permission("write")
+			stage = "save_draft"
 			draft.original_response = json.dumps(proposal)
 			draft.response_id, draft.usage_json = response_id, json.dumps(usage)
 			draft.summary, draft.instruction = proposal["summary"], proposal["instruction"]
@@ -354,6 +375,16 @@ def generate_draft(draft_name):
 		draft = frappe.get_doc(DRAFT, draft_name, for_update=True)
 		if draft.status in ("Queued", "Generating"):
 			draft.status = "Failed"
+			if configuration is not None:
+				draft.configuration_json = configuration
+			failed_context = json.loads(draft.get("context_json") or "{}")
+			failed_context["failure"] = {
+				"stage": stage,
+				"encounter": draft.encounter,
+				"error_type": type(exc).__name__,
+				**getattr(exc, "report_failure", {}),
+			}
+			draft.context_json = json.dumps(failed_context, default=str)
 			draft.failure_reason = (
 				str(exc)
 				if isinstance(exc, DraftError)
@@ -361,6 +392,7 @@ def generate_draft(draft_name):
 					"Generation failed due to an application or permission error. Check configuration and access, then retry."
 				)
 			)
+			draft.failure_reason = f"[{stage}; encounter={draft.encounter}] {draft.failure_reason}"
 			_persist(draft)
 			frappe.db.commit()
 	finally:
