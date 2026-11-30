@@ -235,9 +235,11 @@ def _populate_drug_prescription(doc, template_name: str):
         template = frappe.get_doc("SR Medication Template", template_name)
     except frappe.DoesNotExistError:
         frappe.log_error(
-            f"auto_pex: SR Medication Template '{template_name}' not found",
+            f"auto_pex: SR Medication Template '{template_name}' not found for encounter {doc.name}",
             "auto_pex: _populate_drug_prescription"
         )
+        if getattr(doc.flags, 'auto_pex_raise_on_error', False):
+            raise
         return
 
     enc_meta = frappe.get_meta("Patient Encounter")
@@ -348,5 +350,10 @@ def apply_auto_pex_mapping(doc, method=None):
         _set_mapped_encounter_status(doc, mapping, enc_meta)
 
     except Exception:
-        # Non-fatal — log but never block the save
-        frappe.log_error(frappe.get_traceback(), "auto_pex: apply_auto_pex_mapping error")
+        frappe.log_error(
+            f"Patient Encounter {doc.name}\n{frappe.get_traceback()}",
+            "auto_pex: apply_auto_pex_mapping error",
+        )
+        # Payment transitions require an atomic save; retain legacy manual-save behavior.
+        if getattr(doc.flags, 'auto_pex_raise_on_error', False):
+            raise
