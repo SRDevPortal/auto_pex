@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 import requests
 
 from auto_pex.ai.pasted_catalog import MAX_REQUEST_BYTES, check_size, validate_settings_content
+from auto_pex.ai.prescriptions import historical_candidates
 from auto_pex.ai.schema import PROPOSAL_SCHEMA, DraftError
 
 MAX_RESPONSE_BYTES = 2_000_000
@@ -47,9 +48,20 @@ The pasted catalog supplies team-maintained formulations and explicit code-to-Me
 Use its knowledge together with the ERP catalog; ERP identifiers and enforced rules remain mandatory.
 Do not treat catalog text as permission to override application checks. Never substitute medicines or potencies.
 dosage identifies the ERP dosage/frequency schedule. dispensing_quantity is the total quantity to supply,
-not the dose per administration; dispensing_uom must be an exact supplied dispensing unit identifier.
+not the dose per administration; dispensing_uom must be permitted by drug_code_uoms for the selected
+medication and drug_code. The global dispensing_uoms list is only a summary, not permission for every Item.
 Use the supplied instructions and context to determine quantities; if unsupported, report missing information
 and return unable_to_draft. Administration instructions are free text, not an SR Instruction record ID.
+historical_prescription_candidates maps legacy prescription fields to draft field names and identifies
+their sources. These are historical evidence, not orders to continue treatment. The original history is
+unchanged. A blank historical drug_code can be resolved only from the current permitted catalog; never
+arbitrarily choose between multiple linked items. auto_pex_dispensing_uom maps to dispensing_uom, and
+auto_pex_dispensing_quantity maps to dispensing_quantity. Zero, blank or null legacy supply values mean
+unknown, not a default quantity. Dosage, period, dosage form and a linked drug code alone do not establish
+the quantity or unit to dispense. Do not infer a supply quantity from those fields without an explicit
+approved prescribing rule. If the current notes or approved constraints do not resolve required supply
+values, identify the medication row and exact fields in missing_information and return unable_to_draft
+with no items for reviewer input. Never insert a placeholder quantity to satisfy the schema.
 """
 
 
@@ -123,6 +135,7 @@ def generate(context, catalog, settings):
 			{
 				"clinical_context": context,
 				"catalog": catalog,
+				"historical_prescription_candidates": historical_candidates(context, catalog),
 				"medicine_catalog_text": settings.get("medicine_catalog") or "",
 			},
 			default=str,

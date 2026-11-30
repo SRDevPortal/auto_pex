@@ -12,9 +12,11 @@ from PIL import Image, UnidentifiedImageError
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
+from auto_pex.ai import storage
 from auto_pex.ai.schema import TEXT, TEXT_LIST, DraftError, object_schema
 
-READER_VERSION = "encounter-reports-v2-clinical-scope"
+READER_VERSION = "encounter-reports-v3-external-storage-purpose"
+PURPOSE_FIELD = "auto_pex_attachment_purpose"
 PAYMENT_PROOF_FIELDS = frozenset({"mmp_payment_proof", "sr_payment_proof", "sr_pe_payment_proof"})
 PAYMENT_TABLES = frozenset({"enc_multi_payments"})
 PAYMENT_DOCTYPES = frozenset({"SR Multi Mode Payment", "SR Patient Payment View"})
@@ -111,10 +113,10 @@ def report_source(references, file_ids=()):
 def read_file(doc):
 	doc.check_permission("read")
 	url = doc.file_url or ""
-	if doc.get("is_folder") or not url.startswith(("/files/", "/private/files/")):
-		raise DraftError(
-			"An encounter report is not a local uploaded file. Upload the report to this ERP site."
-		)
+	if doc.get("is_folder"):
+		raise DraftError("A clinical attachment is a folder, not a report file.")
+	if not url.startswith(("/files/", "/private/files/")):
+		return storage.read_external(url, MAX_FILE_BYTES)
 	try:
 		path = Path(doc.get_full_path()).resolve()
 		roots = [
@@ -162,6 +164,14 @@ def inspect_file(content):
 		) from None
 
 
+def _record_payment_exclusion(context, row, encounter, source):
+	# Do not expose IDs of Files that the reviewer cannot read in the audit snapshot.
+	if frappe.has_permission("File", "read", doc=row.name):
+		entry = {"file_id": row.name, "encounter": encounter, "reason": "payment_proof", "source": source}
+		if entry not in context["excluded_attachments"]:
+			context["excluded_attachments"].append(entry)
+
+
 def manifest(encounter, context, local_history=True):
 	names = [encounter.name]
 	if local_history:
@@ -169,6 +179,7 @@ def manifest(encounter, context, local_history=True):
 	files = {}
 	sources = []
 	payment_urls = set()
+	context["excluded_attachments"] = []
 	for name in sorted(set(names)):
 		doc = frappe.get_doc("Patient Encounter", name)
 		doc.check_permission("read")
@@ -176,31 +187,48 @@ def manifest(encounter, context, local_history=True):
 			raise DraftError("An attachment source belongs to a different patient.")
 		doc.apply_fieldlevel_read_permissions()
 		refs = _attachment_refs(doc)
-		payment_urls.update(ref["url"] for ref in _attachment_refs(doc, payment_proofs=True))
+		for ref in _attachment_refs(doc, payment_proofs=True):
+			payment_urls.update(storage.source_aliases(ref["url"]))
 		sources.append((name, refs))
-	clinical_urls = {ref["url"] for _, refs in sources for ref in refs}
+	clinical_urls = {url for _, refs in sources for ref in refs for url in storage.source_aliases(ref["url"])}
+	file_fields = ["name", "file_url", "attached_to_field"]
+	linked_fields = ["name", "attached_to_doctype", "attached_to_name"]
+	if frappe.get_meta("File").has_field(PURPOSE_FIELD):
+		file_fields.append(PURPOSE_FIELD)
+		linked_fields.append(PURPOSE_FIELD)
+	excluded = set()
 	for name, refs in sources:
 		# Enumerate only attachments of an already-authorized encounter; check every File below.
 		attached = frappe.get_all(
 			"File",
 			filters={"attached_to_doctype": "Patient Encounter", "attached_to_name": name, "is_folder": 0},
-			fields=["name", "file_url", "attached_to_field"],
+			fields=file_fields,
 			order_by="name",
 			# Apply the clinical limit after excluding proofs, so proofs cannot hide later reports.
 			limit_page_length=0,
 		)
 		for row in attached:
-			if row.get("file_url") not in clinical_urls and (
-				row.get("attached_to_field") in PAYMENT_PROOF_FIELDS | PAYMENT_TABLES
-				or row.get("file_url") in payment_urls
+			purpose = row.get(PURPOSE_FIELD)
+			if purpose == "Payment Proof" or (
+				purpose != "Clinical Report"
+				and row.get("file_url") not in clinical_urls
+				and (
+					row.get("attached_to_field") in PAYMENT_PROOF_FIELDS | PAYMENT_TABLES
+					or row.get("file_url") in payment_urls
+				)
 			):
+				excluded.add(row.name)
+				_record_payment_exclusion(
+					context, row, name, PURPOSE_FIELD if purpose == "Payment Proof" else "payment_field"
+				)
 				continue
 			files.setdefault(row.name, []).append({"encounter": name, "field": "attachments", "row": ""})
 		for ref in refs:
+			aliases = storage.source_aliases(ref["url"])
 			matches = frappe.get_all(
 				"File",
-				filters={"file_url": ref["url"], "is_folder": 0},
-				fields=["name", "attached_to_doctype", "attached_to_name"],
+				filters={"file_url": ["in", aliases] if len(aliases) > 1 else ref["url"], "is_folder": 0},
+				fields=linked_fields,
 				limit_page_length=MAX_FILES + 1,
 			)
 			if len(matches) > MAX_FILES:
@@ -241,9 +269,15 @@ def manifest(encounter, context, local_history=True):
 					raise DraftError(
 						"A report field has a missing, ambiguous or differently attached File record. Reattach the report to this encounter."
 					)
+			if allowed[0].get(PURPOSE_FIELD) == "Payment Proof":
+				excluded.add(allowed[0].name)
+				_record_payment_exclusion(context, allowed[0], name, PURPOSE_FIELD)
+				continue
 			files.setdefault(allowed[0].name, []).append(
 				{"encounter": name, **{key: value for key, value in ref.items() if key != "url"}}
 			)
+	for name in excluded:
+		files.pop(name, None)
 	if len(files) > MAX_FILES:
 		raise DraftError(
 			"Encounter history contains more than 20 attached reports. Reduce the history range; no reports were skipped."
@@ -342,6 +376,10 @@ def warnings(context):
 
 def check_source(doc, references):
 	"""Recheck ownership after loading the File; public URLs alone do not establish patient scope."""
+	if doc.get(PURPOSE_FIELD) == "Payment Proof":
+		raise DraftError(
+			"An attachment was classified as Payment Proof after report selection. Regenerate the draft."
+		)
 	for ref in references:
 		if (
 			doc.get("attached_to_doctype") == "Patient Encounter"

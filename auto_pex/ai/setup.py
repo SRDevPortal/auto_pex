@@ -3,6 +3,22 @@ from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
 
 
 def setup():
+	if frappe.db.exists("DocType", "File"):
+		create_custom_fields(
+			{
+				"File": [
+					{
+						"fieldname": "auto_pex_attachment_purpose",
+						"label": "Auto Pex Attachment Purpose",
+						"fieldtype": "Select",
+						"options": "\nClinical Report\nPayment Proof",
+						"insert_after": "attached_to_field",
+						"module": "Auto Pex",
+						"description": "Classify by confirmed content or upload purpose. Payment Proof is excluded from AI clinical reports; leave unknown files unclassified.",
+					}
+				]
+			}
+		)
 	if frappe.db.exists("DocType", "Drug Prescription"):
 		create_custom_fields(
 			{

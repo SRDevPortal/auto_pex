@@ -1,16 +1,19 @@
 """Payment proofs, clinical report retention and pre-generation audit regressions."""
 
 import copy
+import io
 import json
 from unittest.mock import MagicMock, patch
 
 import frappe
+from PIL import Image
 
-from auto_pex.ai import history, pasted_catalog, provider, reports, workflow
+from auto_pex.ai import history, pasted_catalog, provider, reports, storage, workflow
 from auto_pex.ai import test_followup as followup
 from auto_pex.ai.schema import DraftError
-from auto_pex.ai.test_followup import Base, Doc, context, encounter, settings
-from auto_pex.ai.test_reports import file_doc, pdf, source
+from auto_pex.ai.test_followup import Base, Doc, catalog, context, encounter, proposal, settings
+from auto_pex.ai.test_reports import ReportBase, extraction, file_doc, pdf, source
+from auto_pex.ai.test_storage import URL
 
 
 def payment_encounter():
@@ -28,7 +31,191 @@ def payment_encounter():
 	return doc
 
 
-class ReportScopeTests(Base):
+class ReportScopeTests(ReportBase):
+	def mixed_files(self):
+		previous = payment_encounter()
+		previous.name = "PREV-1"
+		# The legacy payment row refers to a different upload; URL matching cannot identify it.
+		previous.enc_multi_payments[0].mmp_payment_proof = "s3://clinic/separate-proof.jpg"
+		proof = file_doc("c0cff253dd", "PREV-1")
+		proof.file_url = URL.replace("report.pdf", "proof.jpeg")
+		proof.file_name = "proof.jpeg"
+		proof.auto_pex_attachment_purpose = "Payment Proof"
+		report = file_doc("db34cf0c08", "PREV-1")
+		report.file_url = URL
+		return previous, {proof.name: proof, report.name: report}
+
+	def test_confirmed_payment_purpose_excludes_untagged_sidebar_proof(self):
+		previous, files = self.mixed_files()
+		clinical = context()
+		current = encounter()
+		current.apply_fieldlevel_read_permissions = MagicMock()
+		with (
+			patch.object(
+				frappe,
+				"get_doc",
+				side_effect=lambda kind, name: files[name]
+				if kind == "File"
+				else previous
+				if name == "PREV-1"
+				else current,
+			),
+			patch.object(
+				frappe,
+				"get_all",
+				side_effect=lambda kind, filters, **kw: list(files.values())
+				if filters.get("attached_to_name") == "PREV-1"
+				else [],
+			),
+			patch.object(storage, "read_external", return_value=pdf()) as read,
+		):
+			result = reports.manifest(current, clinical)
+		self.assertEqual([row["file_id"] for row in result], ["db34cf0c08"])
+		read.assert_called_once_with(URL, reports.MAX_FILE_BYTES)
+		self.assertEqual(
+			clinical["excluded_attachments"],
+			[
+				{
+					"file_id": "c0cff253dd",
+					"encounter": "PREV-1",
+					"reason": "payment_proof",
+					"source": reports.PURPOSE_FIELD,
+				}
+			],
+		)
+		self.assertNotIn("sig=", json.dumps(clinical))
+
+	def test_filename_or_image_extension_never_excludes_a_clinical_scan(self):
+		previous, files = self.mixed_files()
+		report = files["db34cf0c08"]
+		report.file_name = "payment-proof.jpeg"
+		report.file_url = URL.replace("report.pdf", "scan.jpeg")
+		report.auto_pex_attachment_purpose = "Clinical Report"
+		content = io.BytesIO()
+		Image.new("RGB", (40, 40), "white").save(content, format="JPEG")
+		with (
+			patch.object(
+				frappe,
+				"get_doc",
+				side_effect=lambda kind, name: previous if kind == "Patient Encounter" else files[name],
+			),
+			patch.object(frappe, "get_all", return_value=list(files.values())),
+			patch.object(reports, "read_file", return_value=content.getvalue()) as read,
+		):
+			result = reports.manifest(previous, context(), local_history=False)
+		self.assertEqual([row["file_id"] for row in result], ["db34cf0c08"])
+		self.assertEqual(result[0]["mime"], "image/jpeg")
+		read.assert_called_once_with(report)
+
+	def test_explicit_payment_purpose_on_child_file_is_excluded(self):
+		doc = encounter()
+		doc.apply_fieldlevel_read_permissions = MagicMock()
+		doc.meta.fields = [Doc(fieldtype="Table", fieldname="reports")]
+		doc.reports = [
+			Doc(
+				name="ROW",
+				doctype="SR Medical Report",
+				report=URL,
+				meta=Doc(fields=[Doc(fieldtype="Attach", fieldname="report")]),
+			)
+		]
+		proof = file_doc("PROOF", "ROW")
+		proof.attached_to_doctype = "SR Medical Report"
+		proof.auto_pex_attachment_purpose = "Payment Proof"
+		with (
+			patch.object(frappe, "get_doc", return_value=doc),
+			patch.object(
+				frappe,
+				"get_all",
+				side_effect=lambda kind, filters, **kw: [proof] if "file_url" in filters else [],
+			),
+			patch.object(reports, "read_file") as read,
+		):
+			self.assertEqual(reports.manifest(doc, context(), local_history=False), [])
+		read.assert_not_called()
+
+	def test_reclassified_payment_proof_blocks_extraction_before_download(self):
+		proof = file_doc()
+		proof.auto_pex_attachment_purpose = "Payment Proof"
+		with (
+			patch.object(frappe, "get_doc", return_value=proof),
+			patch.object(reports, "read_file") as read,
+			self.assertRaisesRegex(DraftError, "Payment Proof"),
+		):
+			reports.extract({"attached_reports": [source()]}, settings(), MagicMock())
+		read.assert_not_called()
+
+	def test_mixed_attachment_workflow_generates_review_draft_or_names_failed_pdf(self):
+		for readable in (True, False):
+			with self.subTest(readable=readable):
+				doc, config, clinical, draft = followup.WorkflowTests.make_review(self)
+				doc.apply_fieldlevel_read_permissions = MagicMock()
+				previous, files = self.mixed_files()
+				config.history_source = "Local read-only API"
+				config.history_days, config.history_limit = 365, 20
+				draft.settings_hash = workflow.config_hash(config)
+				draft.status, draft.requested_by = "Queued", "reviewer"
+				draft.items, draft.original_response = [], ""
+
+				def get_doc(kind, name, **kwargs):
+					if kind == "File":
+						return files[name]
+					if kind == "Patient Encounter":
+						return previous if name == "PREV-1" else doc
+					return draft
+
+				with (
+					patch.object(frappe, "get_doc", side_effect=get_doc),
+					patch.object(
+						frappe,
+						"get_all",
+						side_effect=lambda kind, filters, **kw: list(files.values())
+						if filters.get("attached_to_name") == "PREV-1"
+						else [],
+					),
+					patch.object(frappe, "set_user"),
+					patch.object(frappe, "cache", MagicMock()),
+					patch.object(workflow, "check_reviewer"),
+					patch.object(workflow, "get_settings", return_value=config),
+					patch.object(history, "get_history", side_effect=lambda *a: context()),
+					patch.object(history, "medication_catalog", return_value=catalog()),
+					patch.object(
+						storage,
+						"read_external",
+						return_value=pdf(),
+						side_effect=None
+						if readable
+						else DraftError("Interakt denied access; signed link expired"),
+					) as download,
+					patch.object(
+						provider, "extract_report", return_value=(extraction(), "EXTRACTION", {})
+					) as extract,
+					patch.object(
+						provider, "generate", return_value=(proposal(), "DRAFT-RESPONSE", {})
+					) as generate,
+				):
+					workflow.generate_draft("DRAFT")
+				self.assertTrue(all(call.args[0] == URL for call in download.call_args_list))
+				audit = json.loads(draft.context_json)
+				self.assertEqual(audit["excluded_attachments"][0]["file_id"], "c0cff253dd")
+				if readable:
+					self.assertEqual(draft.status, "Needs Review", draft.get("failure_reason"))
+					self.assertEqual(audit["attached_reports"][0]["file_id"], "db34cf0c08")
+					self.assertEqual(extract.call_args.args[0]["file_id"], "db34cf0c08")
+					generate.assert_called_once()
+					self.assertEqual(len(draft.items), 1)
+					self.assertEqual(draft.response_id, "DRAFT-RESPONSE")
+				else:
+					self.assertEqual(draft.status, "Failed")
+					self.assertIn("db34cf0c08", draft.failure_reason)
+					self.assertIn("signed link expired", draft.failure_reason)
+					self.assertNotIn("sig=", draft.failure_reason)
+					self.assertEqual(audit["failure"]["file_ids"], ["db34cf0c08"])
+					self.assertEqual(draft.items, [])
+					extract.assert_not_called()
+					generate.assert_not_called()
+				self.assertIsNone(doc.get("drug_prescription"))
+
 	def test_missing_and_temporary_parent_payment_proofs_are_not_resolved(self):
 		for matches in ([], [file_doc("PROOF", "new-patient-encounter-temp")]):
 			with self.subTest(matches=bool(matches)):
@@ -277,7 +464,10 @@ class ReportScopeTests(Base):
 					frappe,
 					"get_doc",
 					side_effect=lambda kind, name: Doc(
-						name=name, medication_class="Ayurvedic Medicine", check_permission=MagicMock()
+						name=name,
+						medication_class="Ayurvedic Medicine",
+						linked_items=[Doc(item="ITEM-1", stock_uom="Nos")],
+						check_permission=MagicMock(),
 					),
 				),
 				patch.object(frappe, "get_list", return_value=[]),

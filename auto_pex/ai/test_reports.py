@@ -62,7 +62,19 @@ def source(content=None):
 	}
 
 
-class ReportTests(Base):
+class ReportBase(Base):
+	def setUp(self):
+		super().setUp()
+		for replacement in (
+			patch.object(frappe, "conf", {}),
+			patch.object(frappe, "get_meta", return_value=Doc(has_field=lambda key: True)),
+			patch.object(frappe, "has_permission", return_value=True),
+		):
+			replacement.start()
+			self.addCleanup(replacement.stop)
+
+
+class ReportTests(ReportBase):
 	def test_supported_formats_and_rejection(self):
 		self.assertEqual(reports.inspect_file(pdf()), ("application/pdf", 2))
 		for fmt, mime in (("PNG", "image/png"), ("JPEG", "image/jpeg"), ("WEBP", "image/webp")):

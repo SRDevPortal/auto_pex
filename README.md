@@ -226,7 +226,8 @@ No real patient data needs to leave the site to run the automated tests:
 
 ```bash
 ./env/bin/python -m unittest auto_pex.ai.test_followup -v
-./env/bin/python -m unittest auto_pex.ai.test_catalog_requirements auto_pex.ai.test_investigations auto_pex.ai.test_reports auto_pex.ai.test_report_scope -v
+./env/bin/python -m unittest auto_pex.ai.test_catalog_requirements auto_pex.ai.test_investigations auto_pex.ai.test_reports auto_pex.ai.test_report_scope auto_pex.ai.test_storage -v
+./env/bin/python -m unittest auto_pex.ai.test_legacy_prescriptions -v
 bench --site YOUR_SITE execute auto_pex.ai.test_site_integration.run
 ```
 
@@ -304,6 +305,42 @@ tables. They are separate from dosage and medication strength. Free-text adminis
 into `Drug Prescription.comment`; `sr_drug_instruction` is a Link and is not populated with arbitrary text.
 This change does not submit the encounter or create dispensing/billing orders.
 
+Legacy prescriptions may have no drug code, a blank dispensing unit and a default quantity of zero.
+The provider receives `historical_prescription_candidates` with explicit aliases from
+`auto_pex_dispensing_uom` / `auto_pex_dispensing_quantity` to `dispensing_uom` / `dispensing_quantity`.
+Blank, zero, negative or invalid historical supply values are marked unresolved. The original history
+is preserved. These candidates describe past care, not instructions to repeat it.
+
+A missing proposed drug code is completed only when the active medication's linked items, explicit
+pasted mapping and enforced rules leave exactly one permitted code. Existing nonblank codes are checked,
+not replaced. Multiple permitted codes remain ambiguous. No dispensing quantity or unit is defaulted
+from the medication, dosage, duration, form or the mere presence of a catalog entry. Supply must be
+supported by the current instructions or approved prescribing guidance; prose remains model guidance,
+not a deterministic calculation engine.
+
+Every permitted Medication must have at least one active linked Item whose stock UOM is `PCS` or `Nos`.
+Catalog construction fails before the AI request when a mapping is missing, disabled, or uses another
+stock UOM; the restricted audit context lists the affected Medication IDs. Auto Pex sends only `PCS` and
+`Nos` as dispensing choices. For each drug code it permits the Item's stock UOM and, when configured with
+a positive Item conversion factor, the other approved unit. Validation checks the unit against the selected
+drug code and reports the exact row, field, and allowed values. Unrelated global ERP UOM records such as
+length, area, temperature, and volume units are never prescription choices.
+
+If an otherwise valid proposal has unresolved dispensing fields, the result is **Needs Review** with
+the row number and exact field names, no accepted medication rows, and no encounter-status change.
+The reviewer records the approved total quantity and unit in current encounter notes or prescribing
+constraints and regenerates, or prescribes manually. Checking concerns reviewed cannot make this
+unable-to-draft result approvable. Other schema, source or catalog violations still fail validation.
+
+The exact provider proposal, response ID and usage are saved before validation. Restricted
+`context_json.proposal_validation` records the prepared proposal immediately before validation,
+catalog-code adjustments, structured `{row, field, reason}` issues and the effective outcome.
+Failure messages identify the same row and field without echoing rejected clinical values.
+The synthetic regression exercises a Confirmed Repeat / Online / Order encounter with no reports,
+35 previous encounters, 33 legacy prescription rows and a 111-medication catalog. It also checks
+each required proposal field independently, unresolved-supply review, approval blocking and a
+valid explicitly supplied quantity. Its provider responses are mocked, not live AI output.
+
 Every generated draft saves its complete instructions (including the application prompt), raw pasted
 catalog, history and ERP catalog snapshots. Audit snapshots exclude credentials and cannot be edited
 through the draft form. Configuration hashing includes both pasted fields. Approval rechecks configuration,
@@ -313,31 +350,54 @@ without the current prompt version must be regenerated; approved prescriptions r
 
 #### Reading attached encounter reports
 
-Before preparing a prescription draft, Auto Pex reads all local uploaded reports attached to the current
+Before preparing a prescription draft, Auto Pex reads clinical reports attached to the current
 encounter and the prior encounters selected by the history window/count. Both standard paperclip attachments
 and Attach / Attach Image fields (including report child tables) are supported. Each source encounter and File
 must be readable by the generation user. Files belonging to a different patient or an unrelated document
-are rejected. Arbitrary external URLs are never downloaded; upload the original file to this ERP site.
+are rejected. Local uploads, the site's configured S3 bucket, and stored Interakt media URLs on
+`interaktprodmediastorage.blob.core.windows.net` are supported. Other external hosts are rejected.
+S3 uses the clinic uploader's `s3://<object-key>` convention or HTTPS URLs for the configured bucket,
+with the existing `aws_s3_bucket`, `aws_s3_region`, `aws_s3_access_key_id` and
+`aws_s3_secret_access_key` site configuration. Interakt reads preserve the stored signed query;
+ERP/API credentials are never sent to media storage. Redirects are rejected. Downloads have byte and
+timeout bounds; missing objects, expired links, access denial and incomplete downloads stop generation
+and identify the clinical File ID and source encounter without logging signed URLs or credentials.
 With remote history, only the current local encounter's attachments are available; a mandatory review warning
 states that remote prior attachments were not read. Remote history cannot supply arbitrary file URLs.
 
 Payment proofs in `enc_multi_payments`, the SR payment child doctypes and the known
 `mmp_payment_proof`, `sr_payment_proof` and legacy `sr_pe_payment_proof` fields are excluded.
-Sidebar files are also excluded when their field linkage or URL identifies them as payment proofs.
-An explicit clinical attachment reference takes precedence when a file serves both purposes. Filenames
-are not used to classify files. Unclassified sidebar files continue to be validated as reports.
+Sidebar files are also excluded when their field linkage or stored-object URL identifies them as payment proofs.
+For legacy/sidebar copies that have lost their source linkage, set the File's **Auto Pex Attachment Purpose**
+to **Payment Proof** after confirming its purpose; it will be excluded without reading or sending its bytes
+to the model. **Clinical Report** keeps a clinical scan in scope even if it shares a payment reference.
+An explicitly recorded Payment Proof purpose takes precedence over generic Attach fields. Otherwise,
+an explicit clinical attachment reference takes precedence when a file serves both purposes. Filenames,
+extensions, and image/document MIME labels are not used to classify purpose. Unknown sidebar files remain
+in scope: a JPG may be a clinical scan, and an unrelated S3 payment upload does not identify a WhatsApp copy.
 Payment proofs do not consume the clinical report limit; missing clinical reports still stop generation.
+The context snapshot records readable excluded File IDs under `excluded_attachments`, including the
+purpose/source reason. Exclusions are retained even if a subsequent clinical download fails.
 
 Configuration is saved before history retrieval, and authorized context is saved before attachment
 validation. Failed drafts retain the available snapshots plus a `failure` entry in context JSON containing
 the stage, target encounter, error type and available source encounter/field/row/File IDs. Credentials,
 attachment URLs and unknown exception response bodies are excluded from failure diagnostics.
 
-The clinical-scope update uses prompt version `followup-v6-clinical-report-scope` and reader version
-`encounter-reports-v2-clinical-scope`. Deploy the same app revision to web and worker processes and
+The external-storage update uses prompt version `followup-v7-external-report-storage` and reader version
+`encounter-reports-v3-external-storage-purpose`. Deploy the same app revision to web and worker processes and
 restart both. Regenerate pending drafts after deployment; old failed drafts remain audit records.
-No schema migration or payment-proof data repair is required for this change. The saved configuration
+Install the updated Python dependencies and run the normal site migration, whose `after_migrate` hook
+creates the File purpose field. Existing files are not automatically reclassified. The saved configuration
 records the shared 150-medicine catalog limit separately from the per-prescription medicine limit.
+
+For acceptance, retain both historical attachments, classify the staff-confirmed payment File, then use
+**Regenerate** as the original authorized reviewer. Check the new draft's `excluded_attachments` for the
+payment File, `attached_reports` and `report_extractions` for the medical File, its response ID, and
+**Needs Review** status. Generation must not populate encounter prescription rows; clinician approval
+remains a separate action. An unsuccessful read must name the clinical File and storage failure reason.
+Tests use synthetic files and mocked AI responses. A browser or web-process download alone does not
+prove background-worker access; verify the regenerated draft on the destination worker after deployment.
 
 PDFs (including scanned PDFs), JPEG, PNG and WebP images use the configured model through the
 [Responses PDF input](https://developers.openai.com/api/docs/guides/file-inputs) and

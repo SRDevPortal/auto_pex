@@ -13,9 +13,37 @@ from auto_pex.ai.pasted_catalog import (
 	validate_settings_content,
 )
 from auto_pex.ai.provider import request_json, validate_url
-from auto_pex.ai.schema import NOTE_FIELDS, RX_FIELDS, TABLES, DraftError
+from auto_pex.ai.schema import (
+	NOTE_FIELDS,
+	RX_FIELDS,
+	TABLES,
+	DraftError,
+	ProposalValidationError,
+	proposal_issue,
+)
 
 PATIENT_FIELDS = ("sex", "allergies", "medication", "medical_history", "surgical_history")
+DISPENSING_UOMS = {"PCS", "Nos"}
+
+
+def _linked_item_uoms(row):
+	"""Return enabled stock/conversion UOMs for one Medication Linked Item row."""
+	code = row.get("item")
+	if not code or frappe.db.get_value("Item", code, "disabled") == 1:
+		return None
+	stock_uom = row.get("stock_uom") or frappe.db.get_value("Item", code, "stock_uom")
+	if stock_uom not in DISPENSING_UOMS:
+		return None
+	units = {stock_uom}
+	for conversion in frappe.get_all(
+		"UOM Conversion Detail",
+		filters={"parenttype": "Item", "parent": code},
+		fields=["uom", "conversion_factor"],
+		limit_page_length=501,
+	):
+		if conversion.get("uom") in DISPENSING_UOMS and (conversion.get("conversion_factor") or 0) > 0:
+			units.add(conversion.get("uom"))
+	return sorted(units)
 
 
 def _clinical_source(doc):
@@ -217,7 +245,13 @@ def fetch_history(encounter, settings, *, persist_context=None):
 	context["report_scope"] = "current-and-history" if local else "current-local-only"
 	if persist_context:
 		persist_context(context)
-	context["attached_reports"] = reports.manifest(encounter, context, local_history=local)
+	try:
+		context["attached_reports"] = reports.manifest(encounter, context, local_history=local)
+	except Exception:
+		# Retain payment exclusions even if a later clinical file cannot be read.
+		if persist_context:
+			persist_context(context)
+		raise
 	if persist_context:
 		persist_context(context)
 	return context
@@ -252,6 +286,7 @@ def medication_catalog(context, settings):
 		if code in identifiers and identifiers[code] != row["medication_id"]:
 			raise DraftError("A pasted code conflicts with another permitted ERP Medication ID.")
 	medications = []
+	unusable = []
 	for name in sorted(names):
 		try:
 			doc = validate_mapping(mapped[name]) if name in mapped else frappe.get_doc("Medication", name)
@@ -263,6 +298,14 @@ def medication_catalog(context, settings):
 			doc.check_permission("read")
 		if doc.get("disabled") or doc.get("medication_class") not in TABLES:
 			continue
+		item_uoms = {}
+		for linked_item in doc.get("linked_items") or []:
+			units = _linked_item_uoms(linked_item)
+			if units:
+				item_uoms[linked_item.item] = units
+		if not item_uoms:
+			unusable.append(name)
+			continue
 		medications.append(
 			{
 				"medication": name,
@@ -271,15 +314,16 @@ def medication_catalog(context, settings):
 				"strength": doc.get("strength"),
 				"strength_uom": doc.get("strength_uom"),
 				"dosage_form": doc.get("dosage_form"),
-				"drug_codes": sorted(
-					{
-						row.item
-						for row in doc.get("linked_items") or []
-						if row.get("item") and not frappe.db.get_value("Item", row.item, "disabled")
-					}
-				),
+				"drug_codes": sorted(item_uoms),
+				"drug_code_uoms": item_uoms,
 			}
 		)
+	if unusable:
+		error = DraftError(
+			"Every permitted Medication must have an active linked Item with stock UOM PCS or Nos before AI generation."
+		)
+		error.catalog_failure = {"unusable_medications": unusable}
+		raise error
 	if not medications:
 		raise DraftError("No active, supported medications were found for the clinical history.")
 	catalog = {"medications": medications, "rules": json.loads(settings.get("medication_rules") or "{}")}
@@ -287,12 +331,14 @@ def medication_catalog(context, settings):
 		("dosages", "Prescription Dosage"),
 		("periods", "Prescription Duration"),
 		("dosage_forms", "Dosage Form"),
-		("dispensing_uoms", "UOM"),
 	):
 		values = frappe.get_list(doctype, pluck="name", order_by="name", limit_page_length=501)
 		if len(values) > 500:
 			raise DraftError("A prescription reference catalog exceeds the supported size.")
 		catalog[key] = values
+	catalog["dispensing_uoms"] = sorted(
+		{unit for medicine in medications for units in medicine["drug_code_uoms"].values() for unit in units}
+	)
 	catalog["dosage_definitions"] = []
 	for name in catalog["dosages"]:
 		dosage = frappe.get_doc("Prescription Dosage", name)
@@ -318,29 +364,50 @@ def medication_catalog(context, settings):
 
 def validate_catalog(proposal, catalog):
 	allowed = {row["medication"]: row for row in catalog["medications"]}
-	for row in proposal["items"]:
+	issues = []
+	for index, row in enumerate(proposal["items"], 1):
 		medicine = allowed.get(row["medication"])
-		if not medicine or medicine["medication_class"] != row["medication_class"]:
-			raise DraftError("A proposed medication is not in the permitted catalog or has the wrong class.")
-		if row["drug_code"] and row["drug_code"] not in medicine["drug_codes"]:
-			raise DraftError("A drug code does not belong to its medication or is disabled.")
-		if (
-			row["dispensing_uom"] not in catalog.get("dispensing_uoms", [])
-			or row["dosage"] not in catalog["dosages"]
-			or row["period"] not in catalog["periods"]
-			or row["dosage_form"] not in catalog["dosage_forms"]
-			or (medicine["dosage_form"] and row["dosage_form"] != medicine["dosage_form"])
-		):
-			raise DraftError(
-				"A dosage, duration, dosage form or dispensing unit is not valid for this medication."
+		if not medicine:
+			issues.append(proposal_issue(index, "medication", "not in the permitted catalog"))
+			continue
+		if medicine["medication_class"] != row["medication_class"]:
+			issues.append(proposal_issue(index, "medication_class", "does not match the catalog medication"))
+		if row["drug_code"] not in medicine["drug_codes"]:
+			issues.append(
+				proposal_issue(index, "drug_code", "does not belong to this medication or is disabled")
 			)
+		else:
+			permitted_uoms = medicine.get("drug_code_uoms", {}).get(row["drug_code"], [])
+			if row.get("dispensing_uom") not in permitted_uoms:
+				issues.append(
+					proposal_issue(
+						index,
+						"dispensing_uom",
+						"not permitted for the selected drug code",
+						allowed_values=permitted_uoms,
+					)
+				)
+		for field, key in (
+			("dosage", "dosages"),
+			("period", "periods"),
+			("dosage_form", "dosage_forms"),
+		):
+			if row.get(field) not in catalog.get(key, []):
+				issues.append(proposal_issue(index, field, "not in the permitted reference catalog"))
+		if medicine["dosage_form"] and row["dosage_form"] != medicine["dosage_form"]:
+			issues.append(proposal_issue(index, "dosage_form", "does not match the catalog medication"))
 		mapping = medicine.get("pasted_knowledge") or {}
 		if mapping.get("drug_code") and row["drug_code"] != mapping["drug_code"]:
-			raise DraftError("The drug code differs from the explicit pasted catalog mapping.")
+			issues.append(
+				proposal_issue(index, "drug_code", "differs from the explicit pasted catalog mapping")
+			)
 		rule = catalog.get("rules", {}).get(row["medication"], {})
-		if rule.get("blocked") or any(
-			row[field] not in rule[allowed]
-			for field, allowed in (("dosage", "dosages"), ("period", "periods"), ("drug_code", "drug_codes"))
-			if allowed in rule
-		):
-			raise DraftError("A medication row violates the configured prescribing constraints.")
+		if rule.get("blocked"):
+			issues.append(
+				proposal_issue(index, "medication", "blocked by configured prescribing constraints")
+			)
+		for field, key in (("dosage", "dosages"), ("period", "periods"), ("drug_code", "drug_codes")):
+			if key in rule and row[field] not in rule[key]:
+				issues.append(proposal_issue(index, field, "violates configured prescribing constraints"))
+	if issues:
+		raise ProposalValidationError(issues)

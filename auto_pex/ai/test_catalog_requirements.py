@@ -135,6 +135,59 @@ class CatalogRequirementsTests(Base):
 		doc.drug_prescription[0].auto_pex_dispensing_quantity = 2
 		self.assertNotEqual(before, fingerprint(encounter_snapshot(doc)))
 
+	def test_catalog_allows_only_selected_items_stock_and_conversion_uoms(self):
+		config = settings()
+		medicine = Doc(
+			name="MED-1",
+			medication_class="Ayurvedic Medicine",
+			strength=10,
+			strength_uom="mg",
+			dosage_form="FORM-1",
+			linked_items=[Doc(item="ITEM-1", stock_uom="PCS")],
+			check_permission=MagicMock(),
+		)
+		self.db.get_value.return_value = 0
+		with (
+			patch.object(frappe, "get_doc", return_value=medicine),
+			patch.object(
+				frappe,
+				"get_all",
+				return_value=[
+					frappe._dict(uom="Nos", conversion_factor=1),
+					frappe._dict(uom="Celsius", conversion_factor=0),
+				],
+			),
+			patch.object(frappe, "get_list", return_value=[]),
+		):
+			result = history.medication_catalog(context(), config)
+		self.assertEqual(result["dispensing_uoms"], ["Nos", "PCS"])
+		self.assertEqual(result["medications"][0]["drug_code_uoms"], {"ITEM-1": ["Nos", "PCS"]})
+		value = proposal()
+		value["items"][0]["dispensing_uom"] = "Nos"
+		validated = {
+			**result,
+			**{key: catalog()[key] for key in ("dosages", "periods", "dosage_forms")},
+		}
+		history.validate_catalog(value, validated)
+		value["items"][0]["dispensing_uom"] = "Celsius"
+		with self.assertRaisesRegex(DraftError, "Allowed values: Nos, PCS"):
+			history.validate_catalog(value, validated)
+
+	def test_catalog_fails_before_generation_when_active_medication_has_no_usable_item(self):
+		medicine = Doc(
+			name="MED-1",
+			medication_class="Ayurvedic Medicine",
+			linked_items=[],
+			check_permission=MagicMock(),
+		)
+		with (
+			patch.object(frappe, "get_doc", return_value=medicine),
+			patch.object(frappe, "get_list", return_value=[]),
+			self.assertRaisesRegex(DraftError, "active linked Item") as error,
+		):
+			history.medication_catalog(context(), settings())
+		self.assertEqual(error.exception.catalog_failure, {"unusable_medications": ["MED-1"]})
+
 	def test_catalog_or_prompt_changes_block_approval(self):
 		for field in ("medicine_catalog", "prescribing_constraints"):
 			doc, config, _, draft = test_followup.WorkflowTests.make_review(self)

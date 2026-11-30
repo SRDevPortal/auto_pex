@@ -29,7 +29,7 @@ RX_FIELDS = (
 	"auto_pex_dispensing_quantity",
 	"auto_pex_dispensing_uom",
 )
-PROMPT_VERSION = "followup-v6-clinical-report-scope"
+PROMPT_VERSION = "followup-v9-item-dispensing-uoms"
 
 
 def object_schema(properties):
@@ -71,7 +71,27 @@ PROPOSAL_SCHEMA = object_schema(
 
 
 class DraftError(frappe.ValidationError):
-	"""Only fixed, non-patient error messages should be passed to this exception."""
+	"""Errors may contain fixed text and permitted ERP identifiers, never patient values."""
+
+
+class ProposalValidationError(DraftError):
+	"""Structured diagnostics contain schema field names, never rejected patient values."""
+
+	def __init__(self, issues):
+		self.issues = issues
+		super().__init__(" ".join(issue_message(issue) for issue in issues))
+
+
+def issue_message(issue):
+	location = f"Medication row {issue['row']}" if issue.get("row") else "Proposal"
+	message = f"{location}, field {issue['field']}: {issue['reason']}."
+	if issue.get("allowed_values"):
+		message += " Allowed values: " + ", ".join(issue["allowed_values"]) + "."
+	return message
+
+
+def proposal_issue(row, field, reason, **details):
+	return {"row": row, "field": field, "reason": reason, **details}
 
 
 def fingerprint(value):
@@ -120,38 +140,68 @@ def encounter_snapshot(doc):
 
 
 def validate_proposal(proposal, source_ids, max_items=20):
-	if list(Draft202012Validator(PROPOSAL_SCHEMA).iter_errors(proposal)):
-		raise DraftError("The AI response does not match the prescription schema.")
+	issues = []
+	for error in Draft202012Validator(PROPOSAL_SCHEMA).iter_errors(proposal):
+		path = list(error.absolute_path)
+		row = path[1] + 1 if len(path) > 1 and path[0] == "items" and isinstance(path[1], int) else None
+		properties = ITEM_SCHEMA["properties"] if row else PROPOSAL_SCHEMA["properties"]
+		field = next((part for part in reversed(path) if part in properties), "items" if row else "response")
+		if error.validator == "required":
+			for required in error.validator_value:
+				if required not in error.instance:
+					issue = proposal_issue(row, required, "required field is missing")
+					if issue not in issues:
+						issues.append(issue)
+		else:
+			reason = {
+				"type": "has an invalid type",
+				"enum": "is not a permitted value",
+				"additionalProperties": "contains unsupported fields",
+			}.get(error.validator, "does not match the prescription schema")
+			issues.append(proposal_issue(row, field, reason))
+	if not isinstance(proposal, dict) or not isinstance(proposal.get("items"), list):
+		raise ProposalValidationError(issues)
 	items = proposal["items"]
-	if len(items) > max_items or (proposal["outcome"] == "draft" and not items):
-		raise DraftError("The prescription has an invalid number of medication rows.")
-	if proposal["outcome"] == "unable_to_draft" and items:
-		raise DraftError("An unable-to-draft response must not contain medication rows.")
+	if len(items) > max_items or (proposal.get("outcome") == "draft" and not items):
+		raise ProposalValidationError([proposal_issue(None, "items", "invalid number of medication rows")])
+	if proposal.get("outcome") == "unable_to_draft" and items:
+		raise ProposalValidationError(
+			[proposal_issue(None, "items", "unable-to-draft responses must have no rows")]
+		)
 	seen = set()
-	for row in items:
+	for index, row in enumerate(items, 1):
+		if not isinstance(row, dict):
+			continue
+		quantity = row.get("dispensing_quantity")
+		if isinstance(quantity, int | float) and (
+			not math.isfinite(quantity) or isinstance(quantity, bool) or quantity <= 0
+		):
+			issues.append(proposal_issue(index, "dispensing_quantity", "must be a finite positive number"))
+		for key in (
+			"medication",
+			"drug_code",
+			"dosage",
+			"period",
+			"dosage_form",
+			"dispensing_uom",
+			"rationale",
+		):
+			if isinstance(row.get(key), str) and not row[key].strip():
+				issues.append(proposal_issue(index, key, "required value is blank"))
+		if isinstance(row.get("medication"), str):
+			key = row["medication"].strip().casefold()
+			if key in seen:
+				issues.append(
+					proposal_issue(index, "medication", "duplicate medication requires manual reconciliation")
+				)
+			seen.add(key)
+		references = row.get("source_ids")
 		if (
-			not math.isfinite(row["dispensing_quantity"])
-			or isinstance(row["dispensing_quantity"], bool)
-			or row["dispensing_quantity"] <= 0
+			isinstance(references, list)
+			and all(isinstance(ref, str) for ref in references)
+			and (not references or not set(references).issubset(source_ids))
 		):
-			raise DraftError("Dispensing quantity must be a finite positive number.")
-		if any(
-			not row[key].strip()
-			for key in (
-				"medication",
-				"drug_code",
-				"dosage",
-				"period",
-				"dosage_form",
-				"dispensing_uom",
-				"rationale",
-			)
-		):
-			raise DraftError("A medication row is missing a required value.")
-		key = row["medication"].strip().casefold()
-		if key in seen:
-			raise DraftError("Duplicate medication rows require manual reconciliation.")
-		seen.add(key)
-		if not row["source_ids"] or not set(row["source_ids"]).issubset(source_ids):
-			raise DraftError("A medication row contains missing or unknown source references.")
+			issues.append(proposal_issue(index, "source_ids", "missing or unknown source references"))
+	if issues:
+		raise ProposalValidationError(issues)
 	return proposal

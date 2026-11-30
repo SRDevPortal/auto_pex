@@ -7,7 +7,7 @@ from html import unescape
 import frappe
 from frappe.utils import add_to_date, now_datetime, strip_html
 
-from auto_pex.ai import history, investigations, provider, reports
+from auto_pex.ai import history, investigations, prescriptions, provider, reports
 from auto_pex.ai.pasted_catalog import audit_configuration, validate_settings_content
 from auto_pex.ai.schema import (
 	NOTE_FIELDS,
@@ -76,6 +76,7 @@ def context_hash(context, catalog):
 	# Our own review-status save changes modified/status, but not clinical content.
 	clinical = json.loads(json.dumps(context, default=str))
 	clinical.pop("report_extractions", None)
+	clinical.pop("proposal_validation", None)
 	clinical["current"].pop("modified", None)
 	clinical["current"].pop("status", None)
 	return fingerprint({"history": clinical, "catalog": catalog})
@@ -316,9 +317,23 @@ def generate_draft(draft_name):
 				frappe.db.rollback()
 			stage = "generation"
 			proposal, response_id, usage = provider.generate(context, catalog, settings)
+			# Preserve the exact provider output before any preparation or validation can fail.
+			draft.original_response = json.dumps(proposal)
+			draft.response_id, draft.usage_json = response_id, json.dumps(usage)
+			_persist(draft)
+			frappe.db.commit()
 			stage = "proposal_validation"
-			validate_proposal(proposal, history.source_ids(context), settings.max_medications)
-			history.validate_catalog(proposal, catalog)
+			proposal, adjustments = prescriptions.prepare_proposal(proposal, catalog)
+			validation = {"proposal": proposal, "adjustments": adjustments, "issues": []}
+			context["proposal_validation"] = validation
+			draft.context_json = json.dumps(context, default=str)
+			_persist(draft)
+			frappe.db.commit()
+			proposal, validation["issues"] = prescriptions.validate_for_review(
+				proposal, catalog, history.source_ids(context), settings.max_medications
+			)
+			validation["outcome"] = proposal["outcome"]
+			validation["missing_information"] = proposal["missing_information"]
 			# Use fresh DB reads after the external request (MariaDB repeatable-read snapshot).
 			stage = "source_revalidation"
 			frappe.db.rollback()
@@ -340,8 +355,7 @@ def generate_draft(draft_name):
 			_current(draft, settings, doc)
 			doc.check_permission("write")
 			stage = "save_draft"
-			draft.original_response = json.dumps(proposal)
-			draft.response_id, draft.usage_json = response_id, json.dumps(usage)
+			draft.context_json = json.dumps(context, default=str)
 			draft.summary, draft.instruction = proposal["summary"], proposal["instruction"]
 			warnings = (
 				proposal["warnings"]
@@ -383,7 +397,11 @@ def generate_draft(draft_name):
 				"encounter": draft.encounter,
 				"error_type": type(exc).__name__,
 				**getattr(exc, "report_failure", {}),
+				**getattr(exc, "catalog_failure", {}),
 			}
+			if hasattr(exc, "issues"):
+				failed_context["failure"]["issues"] = exc.issues
+				failed_context.setdefault("proposal_validation", {})["issues"] = exc.issues
 			draft.context_json = json.dumps(failed_context, default=str)
 			draft.failure_reason = (
 				str(exc)
@@ -401,6 +419,8 @@ def generate_draft(draft_name):
 
 def proposal_from_draft(draft):
 	original = json.loads(draft.original_response or "{}")
+	# A rejected supply proposal keeps its raw response for audit but cannot be approved.
+	validation = json.loads(draft.get("context_json") or "{}").get("proposal_validation", {})
 	try:
 		items = [
 			{
@@ -426,11 +446,11 @@ def proposal_from_draft(draft):
 	except (TypeError, ValueError):
 		raise DraftError("Source IDs must be a JSON array of source identifiers.") from None
 	return {
-		"outcome": original.get("outcome"),
+		"outcome": validation.get("outcome", original.get("outcome")),
 		"summary": draft.summary or "",
 		"instruction": draft.instruction or "",
 		"warnings": original.get("warnings", []),
-		"missing_information": original.get("missing_information", []),
+		"missing_information": validation.get("missing_information", original.get("missing_information", [])),
 		"items": items,
 	}
 

@@ -45,6 +45,7 @@ def catalog():
 				"medication": "MED-1",
 				"medication_class": "Ayurvedic Medicine",
 				"drug_codes": ["ITEM-1"],
+				"drug_code_uoms": {"ITEM-1": ["Nos", "ml"]},
 				"dosage_form": "FORM-1",
 				"strength": 10,
 				"strength_uom": "mg",
@@ -199,7 +200,12 @@ class SchemaTests(Base):
 class HistoryTests(Base):
 	def test_catalog_limit_accepts_150_and_rejects_151_unique_medicines(self):
 		config = settings()
-		medicine = Doc(name="MED-1", medication_class="Ayurvedic Medicine", check_permission=MagicMock())
+		medicine = Doc(
+			name="MED-1",
+			medication_class="Ayurvedic Medicine",
+			linked_items=[Doc(item="ITEM-1", stock_uom="Nos")],
+			check_permission=MagicMock(),
+		)
 		# One historical medicine plus 149 additional medicines reaches the limit.
 		config.additional_medications = "\n".join(f"EXTRA-{i}" for i in range(149)) + "\nMED-1"
 		with (
@@ -225,7 +231,7 @@ class HistoryTests(Base):
 			strength=10,
 			strength_uom="mg",
 			dosage_form="FORM-1",
-			linked_items=[Doc(item="ITEM-1")],
+			linked_items=[Doc(item="ITEM-1", stock_uom="Nos")],
 			check_permission=MagicMock(),
 		)
 		self.db.get_value.return_value = 0
@@ -245,7 +251,12 @@ class HistoryTests(Base):
 		docs = {
 			"DISABLED": Doc(disabled=1, check_permission=MagicMock()),
 			"UNSUPPORTED": Doc(medication_class="Unsupported", check_permission=MagicMock()),
-			"MED-1": Doc(name="MED-1", medication_class="Ayurvedic Medicine", check_permission=MagicMock()),
+			"MED-1": Doc(
+				name="MED-1",
+				medication_class="Ayurvedic Medicine",
+				linked_items=[Doc(item="ITEM-1", stock_uom="Nos")],
+				check_permission=MagicMock(),
+			),
 		}
 		with (
 			patch.object(frappe, "get_doc", side_effect=lambda doctype, name: docs[name]),
