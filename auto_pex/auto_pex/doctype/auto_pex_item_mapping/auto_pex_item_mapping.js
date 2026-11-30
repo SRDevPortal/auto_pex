@@ -6,7 +6,11 @@ const PRACTITIONER_PATHY_FILTERS = {
 };
 
 frappe.ui.form.on("Auto Pex Item Mapping", {
+	mapping_type(frm) {
+		frm.set_value(frm.doc.mapping_type === "Item" ? "item_group_template" : "item", null);
+	},
 	setup(frm) {
+		frm.set_query("item_group_template", () => ({filters: {is_active: 1}}));
 		if (frm.fields_dict.set_encounter_status) {
 			frm.set_query("set_encounter_status", () => ({
 				filters: { is_active: 1 },

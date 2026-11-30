@@ -3,7 +3,7 @@
 Auto Pex — Patient Encounter before_save hook.
 
 Logic:
-  - Look up the Auto Pex Item Mapping for the single draft-invoice item.
+  - Resolve the selected Item Group Template mapping, or a single-item mapping.
   - Only active Auto Pex Item Mapping records are applied.
   - Check Validation Conditions configured on the mapping record:
       • encounter_type — if set, Patient Encounter's sr_encounter_type must match
@@ -24,6 +24,8 @@ Logic:
 """
 
 import frappe
+
+from auto_pex.api.mapping import resolve_mapping, validate_template_contents, record_result
 
 
 # ── field names ──────────────────────────────────────────────────────────────
@@ -281,8 +283,8 @@ def apply_auto_pex_mapping(doc, method=None):
     """
     Called on Patient Encounter `before_save`.
 
-    Checks draft invoice items. If exactly one item is present and a mapping
-    exists for it, validates configured conditions then populates the medication
+    Resolves a template mapping or a single-item mapping, validates configured
+    conditions and template contents, then populates the medication
     template, drug prescription rows, practitioner, diet chart, and configured
     output encounter status.
     """
@@ -293,40 +295,19 @@ def apply_auto_pex_mapping(doc, method=None):
         return
 
     try:
-        rows = doc.get(DRAFT_INVOICE_TABLE) or []
-
-        # Only proceed when exactly one item is in the draft invoice
-        if len(rows) != 1:
+        if doc.get("docstatus") not in (None, 0):
             return
-
-        item_code = _get_item_code(rows[0])
-        if not item_code:
-            return
-
-        # Look up the active mapping record for this item
-        mapping = frappe.db.get_value(
-            "Auto Pex Item Mapping",
-            {"item": item_code, "is_active": 1},
-            [
-                "medication_template",
-                "ayurvedic_practitioner",
-                "homeopathic_practitioner",
-                "allopathic_practitioner",
-                "healthcare_practitioner",
-                "diet_chart",
-                "encounter_type",
-                "sales_type",
-                "encounter_status",
-                "set_encounter_status",
-            ],
-            as_dict=True,
-        )
+        mapping, reason = resolve_mapping(doc)
         if not mapping:
-            return  # no mapping defined — do nothing
-
-        # ── Validation: check conditions configured on the mapping ────────────
+            record_result(doc, "skipped", reason)
+            return
         if not _conditions_match(doc, mapping):
-            return  # encounter doesn't satisfy this mapping's conditions
+            record_result(doc, "skipped", "Encounter conditions do not match", mapping)
+            return
+        reason = validate_template_contents(doc, mapping)
+        if reason:
+            record_result(doc, "skipped", reason, mapping)
+            return
 
         enc_meta = frappe.get_meta("Patient Encounter")
 
@@ -348,6 +329,7 @@ def apply_auto_pex_mapping(doc, method=None):
 
         # 5. Set the configured status without resetting later workflow changes.
         _set_mapped_encounter_status(doc, mapping, enc_meta)
+        record_result(doc, "applied", mapping=mapping)
 
     except Exception:
         frappe.log_error(

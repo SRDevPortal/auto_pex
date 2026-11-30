@@ -2,13 +2,18 @@
  "actions": [],
  "allow_import": 1,
  "allow_rename": 0,
- "autoname": "field:item",
+ "autoname": "hash",
  "creation": "2026-04-06 00:00:00.000000",
  "doctype": "DocType",
  "editable_grid": 1,
  "engine": "InnoDB",
  "field_order": [
+  "mapping_type",
   "item",
+  "item_group_template",
+  "template_item_validation",
+  "mapping_title",
+  "target_key",
   "is_active",
   "medication_template",
   "ayurvedic_practitioner",
@@ -24,13 +29,60 @@
  ],
  "fields": [
   {
+   "fieldname": "mapping_type",
+   "label": "Mapping Type",
+   "fieldtype": "Select",
+   "options": "Item\nItem Group Template",
+   "default": "Item",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "item_group_template",
+   "label": "Item Group Template",
+   "fieldtype": "Dynamic Link",
+   "options": "mapping_type",
+   "depends_on": "eval:doc.mapping_type == 'Item Group Template'",
+   "mandatory_depends_on": "eval:doc.mapping_type == 'Item Group Template'",
+   "in_list_view": 1,
+   "description": "Uses the encounter Item Group Template link. Requires Item Group Template on this site.",
+   "unique": 1
+  },
+  {
+   "fieldname": "template_item_validation",
+   "label": "Template Item Validation",
+   "fieldtype": "Select",
+   "options": "Exact items and quantities\nSelected template",
+   "default": "Exact items and quantities",
+   "depends_on": "eval:doc.mapping_type == 'Item Group Template'",
+   "description": "Selected template allows customized order items. Exact matching compares item codes and total quantities, ignoring row order and prices."
+  },
+  {
+   "fieldname": "target_key",
+   "label": "Target Key",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "hidden": 1,
+   "unique": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "mapping_title",
+   "label": "Mapping Target",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
    "fieldname": "item",
    "fieldtype": "Link",
    "in_list_view": 1,
    "label": "Item",
    "options": "Item",
-   "reqd": 1,
-   "unique": 1
+   "reqd": 0,
+   "unique": 1,
+   "depends_on": "eval:doc.mapping_type == 'Item'",
+   "mandatory_depends_on": "eval:doc.mapping_type == 'Item'"
   },
   {
    "default": "1",
@@ -126,7 +178,7 @@
  "modified_by": "Administrator",
  "module": "Auto Pex",
  "name": "Auto Pex Item Mapping",
- "naming_rule": "By fieldname",
+ "naming_rule": "Random",
  "owner": "Administrator",
  "permissions": [
   {
@@ -150,6 +202,6 @@
  "sort_field": "modified",
  "sort_order": "DESC",
  "states": [],
- "title_field": "item",
+ "title_field": "mapping_title",
  "track_changes": 1
 }

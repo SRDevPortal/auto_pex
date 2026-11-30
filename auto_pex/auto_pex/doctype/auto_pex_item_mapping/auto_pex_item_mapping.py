@@ -1,6 +1,8 @@
 # Copyright (c) 2026, SRIAAS and contributors
 # For license information, please see license.txt
 
+from auto_pex.api.mapping import target_key, validate_target
+
 import frappe
 from frappe import _
 from frappe.model.document import Document
@@ -8,8 +10,25 @@ from frappe.model.document import Document
 
 class AutoPexItemMapping(Document):
 	def validate(self):
+		self.validate_mapping_target()
 		self.validate_practitioner_pathy()
 		self.validate_set_encounter_status()
+
+	def validate_mapping_target(self):
+		mapping_type, target = validate_target(self)
+		self.mapping_type = mapping_type
+		self.target_key = target_key(mapping_type, target)
+		self.mapping_title = f"{mapping_type}: {target}"
+		# NULL avoids blank Item values being treated as links on template mappings.
+		if mapping_type == "Item":
+			self.item_group_template = None
+		else:
+			self.item = None
+			self.template_item_validation = self.template_item_validation or "Exact items and quantities"
+		target_field = "item" if mapping_type == "Item" else "item_group_template"
+		duplicate = frappe.db.get_value("Auto Pex Item Mapping", {target_field: target}, "name")
+		if duplicate and duplicate != self.name:
+			frappe.throw(_("A mapping already exists for {0}: {1}").format(mapping_type, target))
 
 	def validate_set_encounter_status(self):
 		target_status = self.get("set_encounter_status")

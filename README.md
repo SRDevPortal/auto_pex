@@ -2,6 +2,49 @@
 
 Automated medication template and practitioner mapping for Patient Encounters
 
+### Item and Item Group Template mappings
+
+`Auto Pex Item Mapping` supports two Mapping Types. Existing records migrate to
+**Item** without changing names, active state, conditions, or prescription settings.
+New records use generated names; their Mapping Target title identifies the source.
+Only one mapping is allowed per Item or per Item Group Template, including inactive
+mappings. Edit or reactivate the existing mapping rather than creating a duplicate.
+
+- **Item:** with no `item_group_template` selected on the encounter, exactly one
+  `sr_pe_order_items` row is required. The original conditions and output logic apply.
+- **Item Group Template:** select a template mapping for the encounter-level
+  `item_group_template` link. It takes precedence even for a single order row.
+  Missing, inactive, or ineligible template mappings never fall back to Item mappings.
+  The referenced template must exist and be active. This mode requires the site's
+  `Item Group Template` DocType; Item-only sites do not need to install it.
+
+Template Item Validation defaults to **Exact items and quantities**. It compares
+aggregated item codes and positive quantities against the template's current `items`
+(`item_code`, `qty`), ignoring row order and prices. **Selected template** explicitly
+allows customized invoice contents but still requires valid, nonempty order rows.
+A later template edit can therefore affect exact matching of unsaved encounters.
+
+Both types share the existing eligibility checks, AI prescription protection,
+medication routing, practitioners, diet chart, and configured output status. They run
+once through `before_save` on draft encounters; submitted encounters are not rewritten.
+Set the mapping's Current Encounter Status to the actual workflow trigger (for example,
+Payment Approval). A payment status transition must use document save hooks.
+
+After deploying, run `bench --site YOUR_SITE migrate` before restarting web/workers.
+The `add_mapping_targets` patch backfills typed target keys without saving encounters.
+Do not start new code against the old schema. Template mappings are not created or
+activated automatically, and historical encounters are not reprocessed.
+
+Applied mappings and skip reasons are recorded with encounter IDs in the `auto_pex`
+logger (site and bench log files). These diagnostic logs describe hook execution;
+they are not proof that the surrounding transaction subsequently committed.
+
+Database-free regressions:
+
+```bash
+./env/bin/python -m unittest auto_pex.api.test_encounter_hooks auto_pex.api.test_mapping
+```
+
 ### AI follow-up prescription drafts
 
 Auto Pex can generate a clinician-reviewed draft for a **draft Patient Encounter** with
