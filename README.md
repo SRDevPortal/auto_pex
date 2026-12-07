@@ -100,7 +100,45 @@ The migration creates the `Auto Pex AI Reviewer` role and hides the legacy
    The deduplicated union of pasted, additional and historical medicines supports up to
    150 entries. Larger catalogs fail explicitly rather than being truncated.
    Read permissions and active, supported medication checks still apply.
-6. Optionally configure deterministic **Enforced Medication Rules**, for example:
+6. Configure prompts, data and rules directly on the settings form. Workflow, model, credential and
+   request-limit controls remain visible at the top as before. The 10 prompt, rule and data sections are
+   collapsed by default; open only the section you need, or use **Expand All / Collapse All**:
+
+   - **Prescription Instructions / Prompt** retains your general clinic guidance.
+   - **Repeat Prescription Instructions** adds repeat-specific guidance and explanations.
+   - **Quantity Instructions** adds dispensing guidance and clarification requirements.
+   - **Dosage and Directions Instructions** adds guidance for dose, frequency, duration and wording.
+   - **Review Explanation Instructions** controls language, tone and detail of AI explanations.
+   - **Base Drafting Prompt** lets you edit the base drafting guidance. Use **Load Built-in
+     Drafting Prompt** to start from the current built-in text, then edit and Save. Blank uses
+     the built-in version. The application appends its mandatory output/evidence contract to
+     custom base prompts, and server validation still applies.
+   - **Clinical History and Data** contains interpretation guidance, history source, remote
+     credentials, lookback and encounter limits. Interpretation guidance does not change which
+     records are collected or grant access to additional records.
+   - **Medicine Catalog and Formulations** contains catalog guidance, CSV formulations, extra
+     permitted Medication IDs and the maximum draft medicine count.
+   - **Report Reading** contains an editable extraction prompt, **Load Built-in Report Prompt**,
+     optional separate report model and response-token limit. Blank model uses the drafting
+     model. Report prompts apply only to extraction; clinical drafting guidance is not sent to
+     the report reader. Every page must still be accounted for and unreadable content flagged.
+   - The always-visible connection controls contain the drafting model, credential, response-token
+     limit, timeout and retries. Token limits must be 1,000–32,000 and supported by the selected model.
+   - **Quantity Defaults** is an editable table: Medication, Linked Item, Duration, Count and Unit.
+
+   The optional clinic guidance fields are appended to every prescription request and saved verbatim in
+   its audit snapshot. Blank fields retain the existing behavior. All prompt fields combined have
+   a 200,000-byte UTF-8 limit; oversized instructions fail instead of being truncated. Prompt
+   preferences cannot bypass source, medicine, Item, dosage or unit validation. Use the table
+   for exact count enforcement; prose alone does not create a deterministic pack rule.
+
+   Each quantity row requires a positive whole count, a linked active Item and an allowed PCS/Nos
+   unit. The medicine must already be permitted by the catalog/history. Clear current quantity
+   overrides take precedence for that medicine; other rows retain their defaults. Editing a prompt
+   or table row invalidates pending drafts through the configuration hash: save, then regenerate.
+   Existing approved prescriptions are unchanged. No clinic counts are installed automatically.
+
+   Advanced restrictions remain under **Enforced Medicine Rules**, for example:
 
    ```json
    {
@@ -133,6 +171,123 @@ checked against the local catalog. This is not an interaction-checking or diagno
 engine; a licensed clinician remains responsible for clinical suitability.
 
 #### Clinician workflow
+
+Explicit `REPEAT LAST FOLLOW UP` or `REPEAT LAST PRESCRIPTION` instructions now select
+the latest submitted prescription with medication rows from the supplied history before
+the model prepares quantities. Newer notes-only encounters are not prescription baselines.
+The proposal must preserve the selected plan's complete medicine list across all three
+classes and cite that prescription. Same-date competing prescriptions, newer unsubmitted
+prescriptions, unresolved Medication IDs, or repeat notes also containing changes,
+exclusions or ambiguous pack counts require clarification/manual review. This is a bounded
+check for these explicit repeat phrases, not a general natural-language order interpreter.
+
+Validation collects all applicable discrepancies, including omitted/extra medicines,
+historical citations that do not contain the cited medicine, unknown encounter references
+in row rationales, exact linked Item mismatches, and dispensing errors. Invalid proposals
+accept zero rows. The draft's **Validation findings** section displays all findings and the
+selected baseline. Original output and structured diagnostics remain in the audit snapshot.
+The same checks apply on draft edits and approval. Regenerate older pending drafts after
+updating: the prompt-policy version changed; existing failed audit records are not rewritten.
+
+**Clinical History Used**, directly above **Proposed Prescription**, shows the exact current
+Order notes and same-day Followup notes, the last submitted prescription with its encounter
+link, and additions, removals and changes with before/after values and cited sources.
+Rejected proposals are labelled as rejected suggestions, never accepted prescription rows.
+Later contact notes are separate from the prescription baseline. Earlier encounters and
+reports are collapsible; report entries show filenames, dates and whether extraction succeeded.
+An empty failed proposal shows its reason and available row-level findings above the table.
+Raw history, proposals and other audit fields remain accessible in the collapsed **Technical
+details** section. Older snapshots can only display information actually saved at generation.
+
+Local history includes readable same-day Followup records created after the current Order,
+within the existing history limit. Later Orders and future-day records remain excluded.
+Sources include `encounter_type` and `created_at`; remote adapters should supply these fields
+for equivalent display. Same-day instructions participate in repeat-conflict detection.
+
+For explicit once/twice/three/four-times-daily directions, validation checks the selected
+ERP dosage definition has a usable schedule with the matching number of administrations.
+This bounded check does not interpret arbitrary regimens or choose a replacement dosage.
+Unchanged repeats also preserve baseline dosage, form and directions. Free-text directions
+are stored in `Drug Prescription.comment`; destination print formats must display that field.
+The targeted Bharat print fix in `auto_pex.ai.print_formats` displays saved free-text directions
+in all three medication tables. Nonblank `comment` takes precedence; blank comments retain the
+existing instruction fallbacks. Directions are escaped as plain text and preserve line breaks.
+This does not change dosage, quantities, or the saved prescription.
+
+The maintenance function updates only the three recognized instruction blocks in the existing
+custom **Bharat Patient Encounter** format. It preserves the rest of the site's HTML, rejects
+unexpected/partially modified templates, and keeps the previous HTML in Version history. It is
+idempotent and deliberately requires an explicit site command; it is not an automatic migration.
+From the bench directory, preview first, then apply on the intended authorized site:
+
+```bash
+bench --site YOUR_LOCAL_SITE execute auto_pex.ai.print_formats.update_bharat_print_format
+bench --site YOUR_LOCAL_SITE execute auto_pex.ai.print_formats.update_bharat_print_format --kwargs '{"dry_run": false}'
+```
+
+The template must already exist on the target site. A copy fetched read-only from Bharat was
+patched and saved on `site1.local`; no default print selection was changed. Bharat production
+has not been updated. Regression tests render the actual prescription sections with synthetic
+data. Local Frappe HTML rendering, save/version checks, and standalone wkhtmltopdf output pass;
+the local ERP PDF endpoint still needs its missing built-asset manifest restored before an
+end-to-end print check. Live print acceptance remains pending deployment.
+
+For deterministic pack-count enforcement, use the **Quantity Defaults** table in settings.
+Existing `repeat_dispensing` entries in **Enforced Medication Rules** JSON remain supported;
+do not duplicate the same Medication/Item/duration in both places. To move a legacy count rule
+to the table, remove its `repeat_dispensing` entry while preserving other restrictions, then
+add its equivalent table row and save together. Duplicate rules fail visibly. Each entry
+uses an exact Medication, linked Item and duration; it applies only to an unambiguous
+unchanged repeat. For example, this represents the approved two-pack monthly rule for
+ED-10 when these exact identifiers and PCS are permitted on the target site:
+
+```json
+{
+  "ED-10 (SYRUP) 125ML": {
+    "repeat_dispensing": [
+      {
+        "drug_code": "ED-10 (SYRUP) 125ML",
+        "period": "30 Day",
+        "dispensing_quantity": 2,
+        "dispensing_uom": "PCS"
+      }
+    ]
+  }
+}
+```
+
+Configure the corresponding exact Item/duration entries for other approved products
+(such as the one-pack monthly drops). No quantity is inferred from bottle volume, product
+name or old blank supply fields. These rules do not change existing prescriptions or
+automatically install defaults into a site's settings. Prose-only quantity guidance still
+goes to the model but is not deterministic enforcement. Other durations and order intents
+need their own approved workflow; explicit changes/counts are never silently overwritten
+by a repeat default. PCS/Nos pack counts must be whole positive numbers.
+
+For a repeat with a different total quantity, enter a medicine-specific instruction in
+the current Order note/instructions or a supplied same-day Followup note/instructions:
+
+```text
+Repeat last prescription.
+Send BL-04 - 3 PCS
+Send ED-10 - 2 PCS
+```
+
+These are syntax examples, not clinical quantity recommendations; each medicine must
+already belong to the intended repeat prescription. Exact Medication names, historical
+linked Item names, or unique product codes such as BL-04 are supported. If a code matches
+multiple medicines/pack sizes, use the exact name. Give each medicine its own count and unit,
+separated by newlines, semicolons or `and`. `PC`/`PCS` normalize to `PCS`; `Nos` remains `Nos`.
+The chosen Item must permit that unit. Bottles, packs, missing units, fractional/negative
+counts, conflicting notes, additions and exclusions still require clarification.
+
+The resolved current count overrides `repeat_dispensing` for that medicine only. Other
+medicines retain their configured rules, and the prescription's medicine list, dosage,
+form and directions remain protected. Each override retains its instruction source in
+`proposal_validation.repeat_baseline.quantity_overrides`; the row must cite both its
+prescription baseline and a supporting current instruction. Generation, edits and approval
+validate the same count. Old history and other clinical fields are not quantity orders.
+Regenerate pending drafts after this prompt-policy update (`followup-v13-settings-prompts-quantities`).
 
 - Save an eligible encounter with clinical notes; no readiness checkbox is required.
 - Keep **Submit Orders on Save** off while using this draft workflow; encounters with
@@ -526,6 +681,42 @@ bench install-app auto_pex
 ```
 
 ### Contributing
+
+Local repeat-review verification (from this app directory):
+
+```bash
+../../env/bin/python -m unittest discover -s auto_pex/ai -p 'test_*.py'
+node --test auto_pex/tests/test_repeat_review.cjs
+node --test auto_pex/tests/test_settings_form.cjs
+../../env/bin/python auto_pex/tests/fixtures/auto_pex_mock_2026-12-01.py
+```
+
+The supplied de-identified fixture and repaired standalone mock are retained in
+`auto_pex/tests/fixtures`. The standalone mock tests its independent checker; the application
+suite separately tests generation validation, approval revalidation and the review renderer.
+The local site integration smoke test uses synthetic records and rolls them back:
+
+```bash
+bench --site YOUR_LOCAL_SITE execute auto_pex.ai.test_site_integration.run
+bench --site YOUR_LOCAL_SITE execute auto_pex.ai.test_print_site_integration.run
+```
+
+These checks make no real model calls and do not establish deployed background-worker,
+clinician approval or print acceptance. This update was prepared locally; it does not deploy
+files to Bharat ERP, enable automatic generation, or install clinic pack rules.
+
+The optional Bharat verification script performs only authenticated GET requests and runs
+the saved proposal and a synthetic repeat/quantity override through the local validators:
+
+```bash
+# From frappe-bench; reads the existing Bharat section of .env.local without printing its token.
+env/bin/python apps/auto_pex/auto_pex/tests/replay_bharat_readonly.py
+```
+
+It checks failed drafts, the baseline encounter, linked Items and dosage schedules. It does
+not save raw clinical snapshots, call a model, regenerate a live draft, or apply a prescription.
+Its positive mock counts are software-test values, not installed prescribing defaults.
+The summarized local verification is recorded in `auto_pex/tests/verification_2026-12-02.json`.
 
 This app uses `pre-commit` for code formatting and linting. Please [install pre-commit](https://pre-commit.com/#installation) and enable it for this repository:
 

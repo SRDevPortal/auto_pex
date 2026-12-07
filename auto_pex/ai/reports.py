@@ -343,7 +343,7 @@ def extract(context, settings, persist):
 					"id": source["id"],
 					"sha256": source["sha256"],
 					"reader_version": READER_VERSION,
-					"model": settings.model,
+					"model": settings.get("report_model") or settings.model,
 					"response_id": response_id,
 					"usage": usage,
 					"result": result,

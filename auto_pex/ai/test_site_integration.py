@@ -9,7 +9,7 @@ from uuid import uuid4
 import frappe
 from frappe.utils import now_datetime
 
-from auto_pex.ai import history, pasted_catalog, workflow
+from auto_pex.ai import history, pasted_catalog, provider, workflow
 from auto_pex.ai.schema import TABLES
 
 
@@ -113,10 +113,12 @@ def run():
 		assert frappe.db.get_value("Auto Pex AI Draft", name, "status") == "Queued"
 		assert workflow.draft_permission(draft, user="Guest", ptype="read") is False
 		assert frappe.db.get_value("Patient Encounter", current, "sr_encounter_status") == "Draft"
+		same_day_checks = _check_later_same_day_followup(prefix, patient, current)
 		return {
 			**content_checks,
 			**lab_checks,
 			**report_checks,
+			**same_day_checks,
 			"read_only_history": "passed",
 			"orders_followups_investigations_and_history_limit": "passed",
 			"prescription_quantity_storage": "passed",
@@ -134,6 +136,36 @@ def run():
 		frappe.set_user(original_user)
 
 
+def _check_later_same_day_followup(prefix, patient, current):
+	for suffix, date, kind in (
+		("LATER-FOLLOWUP", "2026-02-01", "Followup"),
+		("LATER-ORDER", "2026-02-01", "Order"),
+		("FUTURE-FOLLOWUP", "2026-02-02", "Followup"),
+	):
+		frappe.get_doc(
+			{
+				"doctype": "Patient Encounter",
+				"name": prefix + "-" + suffix,
+				"patient": patient.name,
+				"encounter_date": date,
+				"creation": date + " 12:00:00",
+				"modified": now_datetime(),
+				"sr_encounter_type": kind,
+				"sr_notes": "Synthetic send-only override: 2 PCS",
+			}
+		).db_insert()
+	result = history.get_history(current)
+	ids = {source["id"] for source in result["previous"]}
+	assert prefix + "-LATER-FOLLOWUP" in ids
+	assert prefix + "-LATER-ORDER" not in ids
+	assert prefix + "-FUTURE-FOLLOWUP" not in ids
+	normalized = history.normalize_history(result, frappe.get_doc("Patient Encounter", current))
+	later = next(source for source in normalized["previous"] if source["id"].endswith("LATER-FOLLOWUP"))
+	assert later["encounter_type"] == "Followup"
+	assert later["created_at"] == "2026-02-01 12:00:00"
+	return {"later_same_day_followup_included_other_future_records_excluded": "passed"}
+
+
 def _check_pasted_settings(prefix):
 	"""Exercise the real Singles storage and controller with rollback-only synthetic content."""
 	import csv
@@ -148,6 +180,19 @@ def _check_pasted_settings(prefix):
 		}
 	)
 	medicine.db_insert()
+	if not frappe.db.exists("UOM", "PCS"):
+		frappe.get_doc({"doctype": "UOM", "name": "PCS", "uom_name": "PCS"}).db_insert()
+	item = frappe.get_doc(
+		{"doctype": "Item", "name": prefix + "-ITEM", "item_code": prefix + "-ITEM", "stock_uom": "PCS"}
+	)
+	item.db_insert()
+	linked = medicine.append("linked_items", {"item": item.name, "stock_uom": "PCS"})
+	linked.name = prefix + "-LINK"
+	linked.db_insert()
+	duration = frappe.get_doc(
+		{"doctype": "Prescription Duration", "name": prefix + "-PERIOD", "number": 30, "period": "Day"}
+	)
+	duration.db_insert()
 	stream = io.StringIO(newline="")
 	writer = csv.writer(stream)
 	writer.writerow(["code", "medication_id", "name", "formulation"])
@@ -158,10 +203,57 @@ def _check_pasted_settings(prefix):
 	config.medicine_catalog = stream.getvalue()
 	config.prescribing_constraints = "Synthetic instructions\n" + "y" * 140_000
 	config.additional_medications, config.medication_rules = "", "{}"
+	from auto_pex.ai.settings_policy import BASE_PROMPT_FIELDS, PROMPT_FIELDS, effective_rules
+
+	for field in PROMPT_FIELDS:
+		config.set(field, "Synthetic " + field + "\nExact second line")
+	for field in BASE_PROMPT_FIELDS:
+		config.set(field, "Synthetic " + field + "\nEditable base instructions")
+	config.report_model = "synthetic-report-model"
+	config.draft_max_output_tokens = 7000
+	config.report_max_output_tokens = 15000
+	config.set("quantity_defaults", [])
+	config.append(
+		"quantity_defaults",
+		{
+			"medication": medicine.name,
+			"drug_code": item.name,
+			"period": duration.name,
+			"dispensing_quantity": 2,
+			"dispensing_uom": "PCS",
+		},
+	)
 	config.save()
 	saved = frappe.get_single("Auto Pex AI Settings")
 	assert saved.medicine_catalog == stream.getvalue()
 	assert saved.prescribing_constraints == config.prescribing_constraints
+	for field in PROMPT_FIELDS:
+		assert saved.get(field) == config.get(field)
+		assert saved.get(field) in provider.instructions_for(saved)
+	for field in BASE_PROMPT_FIELDS:
+		assert saved.get(field) == config.get(field)
+	assert saved.draft_prompt in provider.instructions_for(saved)
+	assert saved.report_prompt in provider.report_instructions_for(saved)
+	assert saved.report_model == "synthetic-report-model"
+	assert saved.draft_max_output_tokens == 7000
+	assert saved.report_max_output_tokens == 15000
+	saved.onload()
+	assert saved.get_onload()["default_prompts"]["draft_prompt"] == provider.SYSTEM_PROMPT
+	assert saved.quantity_defaults[0].dispensing_quantity == 2
+	before = workflow.config_hash(saved)
+	saved.quantity_defaults[0].dispensing_quantity = 3
+	saved.save()
+	saved = frappe.get_single("Auto Pex AI Settings")
+	assert workflow.config_hash(saved) != before
+	assert effective_rules(saved)[medicine.name]["repeat_dispensing"][0]["dispensing_quantity"] == 3
+	saved.quantity_defaults[0].dispensing_uom = "Nos"
+	try:
+		saved.save()
+	except frappe.ValidationError:
+		pass
+	else:
+		raise AssertionError("A unit unsupported by the linked Item was saved")
+	saved = frappe.get_single("Auto Pex AI Settings")
 	assert pasted_catalog.parse_catalog(saved.medicine_catalog)[0]["formulation"] == formulation
 	for invalid in ("medication_id,formulation\nMISSING,test", 'medication_id,formulation\nMED,"unclosed'):
 		saved.medicine_catalog = invalid
@@ -172,7 +264,12 @@ def _check_pasted_settings(prefix):
 		else:
 			raise AssertionError("Invalid catalog was saved")
 	assert frappe.get_single("Auto Pex AI Settings").medicine_catalog == stream.getvalue()
-	return {"large_multiline_settings_save_and_parse": "passed", "invalid_catalog_save_rejected": "passed"}
+	return {
+		"large_multiline_settings_save_and_parse": "passed",
+		"invalid_catalog_save_rejected": "passed",
+		"editable_prompts_and_quantity_defaults_persist_and_invalidate_drafts": "passed",
+		"unsupported_default_item_unit_rejected": "passed",
+	}
 
 
 def _check_laboratory_history(prefix, patient, current):

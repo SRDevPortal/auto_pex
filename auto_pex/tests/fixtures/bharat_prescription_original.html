@@ -1,0 +1,231 @@
+{# ---------- Ayurvedic: Only show if practitioner name exists AND table has at least one non-empty row ---------- #}
+{% set ayu_prac = doc.sr_ayurvedic_practitioner_name or "" %}
+{% set ayu_prac_reg = doc.sr_ayurvedic_practitioner_reg or "" %}
+
+{# detect at least one useful row in drug_prescription #}
+{% set ns = namespace(has_rows=false) %}
+{% if doc.drug_prescription %}
+  {% for row in doc.drug_prescription %}
+    {% if row.sr_medication_name_print or row.drug_name or row.medication or row.drug or row.item_name or row.drug_code %}
+      {% set ns.has_rows = true %}
+    {% endif %}
+  {% endfor %}
+{% endif %}
+
+{% if ayu_prac and ns.has_rows %}
+<div class="hdr-wrap">
+  <table class="card">
+    <tr>
+      <td class="left" colspan="2" style="padding:0 !important;">
+        <table class="kv" style="width:100%;">
+          <tr>
+            <td class="stack" colspan="2">
+              <div class="title">Prescription (Ayurvedic)</div>
+              <div class="value">By: <b>{{ ayu_prac }} (Reg No: {{ ayu_prac_reg }})</b></div>
+            </td>
+          </tr>
+          <tr>
+            <td class="stack" colspan="2" style="padding:0 !important;">
+              <div class="value" style="padding:0;">
+                <table style="width:100%; border-collapse:collapse; font-size:10pt;">
+                  <thead>
+                    <tr style="background:#fafbfc;">
+                      <th style="border:1px solid #e8ebf0; padding:6px; width:40px; text-align:left;">Sr</th>
+                      <th style="border:1px solid #e8ebf0; padding:6px; width:220px; text-align:left;">Medication</th>
+                      <th style="border:1px solid #e8ebf0; padding:6px; width:110px; text-align:left;">Dosage</th>
+                      <th style="border:1px solid #e8ebf0; padding:6px; width:120px; text-align:left;">Period</th>
+                      <th style="border:1px solid #e8ebf0; padding:6px; width:120px; text-align:left;">Form</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                      {% for row in doc.drug_prescription %}
+                        {% set drug_name  = row.sr_medication_name_print or row.medication_name or row.drug_name or row.medication or row.drug or row.item_name or row.drug_code or "-" %}
+                        {% set dose_txt   = row.dosage or row.dosage_display or row.custom_dosage or "-" %}
+                        {% set period_txt = ((row.period|string) ~ " " ~ (row.period_uom or "")) if row.period is not none else (row.duration or row.custom_period or "-") %}
+                        {% set form_txt   = row.form or row.dosage_form or row.drug_form or "-" %}
+                        {% set instr_txt  = row.sr_drug_instruction or row.instructions or row.remarks or row.custom_instruction or "" %}
+                    
+                        {% if drug_name != "-" %}
+                        <!-- Main Row -->
+                        <tr>
+                          <td style="border:1px solid #e8ebf0; padding:6px;">{{ loop.index }}</td>
+                          <td style="border:1px solid #e8ebf0; padding:6px;">{{ drug_name }}</td>
+                          <td style="border:1px solid #e8ebf0; padding:6px;">{{ dose_txt }}</td>
+                          <td style="border:1px solid #e8ebf0; padding:6px;">{{ period_txt }}</td>
+                          <td style="border:1px solid #e8ebf0; padding:6px;">{{ form_txt }}</td>
+                        </tr>
+                    
+                        <!-- Instruction Row -->
+                        {% if instr_txt %}
+                        <tr>
+                          <td></td>
+                          <td colspan="4" style="border:1px solid #e8ebf0; padding:6px; font-style:italic;">
+                            <strong>Instruction:</strong> {{ instr_txt }}
+                          </td>
+                        </tr>
+                        {% endif %}
+                    
+                        {% endif %}
+                      {% endfor %}
+                    </tbody>
+                </table>
+              </div>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</div>
+{% endif %}
+
+
+{# ---------- Homeopathy: show only if practitioner + at least one row ---------- #}
+{% set homeo_prac = doc.sr_homeopathy_practitioner_name or "" %}
+{% set homeo_prac_reg = doc.sr_homeopathy_practitioner_reg or "" %}
+
+{# detect at least one useful row in sr_homeopathy_drug_prescription #}
+{% set hns = namespace(has_rows=false) %}
+{% if doc.sr_homeopathy_drug_prescription %}
+  {% for row in doc.sr_homeopathy_drug_prescription %}
+    {% if row.sr_medication_name_print or row.medication_name or row.drug_name or row.medication or row.drug or row.item_name or row.drug_code %}
+      {% set hns.has_rows = true %}
+    {% endif %}
+  {% endfor %}
+{% endif %}
+
+{% if homeo_prac and hns.has_rows %}
+<div class="hdr-wrap">
+  <table class="card">
+    <tr>
+      <td class="left" colspan="2" style="padding:0 !important;">
+        <table class="kv" style="width:100%;">
+          <tr>
+            <td class="stack" colspan="2">
+              <div class="title">Prescription (Homeopathy)</div>
+              <div class="value">By: <b>{{ homeo_prac }} (Reg No: {{ homeo_prac_reg }})</b></div>
+            </td>
+          </tr>
+          <tr>
+            <td class="stack" colspan="2" style="padding:0 !important;">
+              <div class="value" style="padding:0;">
+                <table style="width:100%; border-collapse:collapse; font-size:10pt;">
+                  <thead>
+                    <tr style="background:#fafbfc;">
+                      <th style="border:1px solid #e8ebf0; padding:6px; width:40px; text-align:left;">Sr</th>
+                      <th style="border:1px solid #e8ebf0; padding:6px; width:220px; text-align:left;">Medication</th>
+                      <th style="border:1px solid #e8ebf0; padding:6px; width:110px; text-align:left;">Dosage</th>
+                      <th style="border:1px solid #e8ebf0; padding:6px; width:120px; text-align:left;">Period</th>
+                      <th style="border:1px solid #e8ebf0; padding:6px; width:120px; text-align:left;">Form</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                      {% for row in doc.sr_homeopathy_drug_prescription %}
+                        {% set drug_name  = row.sr_medication_name_print or row.medication_name or row.drug_name or row.medication or row.drug or row.item_name or row.drug_code or "-" %}
+                        {% set dose_txt   = row.dosage or row.dosage_display or row.custom_dosage or "-" %}
+                        {% set period_txt = ((row.period|string) ~ " " ~ (row.period_uom or "")) if row.period is not none else (row.duration or row.custom_period or "-") %}
+                        {% set form_txt   = row.form or row.dosage_form or row.drug_form or "-" %}
+                        {% set instr_txt  = row.sr_drug_instruction or row.instructions or row.remarks or row.custom_instruction or "" %}
+                    
+                        {% if drug_name != "-" %}
+                        <!-- Main Row -->
+                        <tr>
+                          <td style="border:1px solid #e8ebf0; padding:6px;">{{ loop.index }}</td>
+                          <td style="border:1px solid #e8ebf0; padding:6px;">{{ drug_name }}</td>
+                          <td style="border:1px solid #e8ebf0; padding:6px;">{{ dose_txt }}</td>
+                          <td style="border:1px solid #e8ebf0; padding:6px;">{{ period_txt }}</td>
+                          <td style="border:1px solid #e8ebf0; padding:6px;">{{ form_txt }}</td>
+                        </tr>
+                    
+                        <!-- Instruction Row -->
+                        {% if instr_txt %}
+                        <tr>
+                          <td></td>
+                          <td colspan="4" style="border:1px solid #e8ebf0; padding:6px; font-style:italic; background:#f9fbff;">
+                            <strong>Instruction:</strong> {{ instr_txt }}
+                          </td>
+                        </tr>
+                        {% endif %}
+                        {% endif %}
+                      {% endfor %}
+                    </tbody>
+                </table>
+              </div>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</div>
+{% endif %}
+
+
+{# ---------- Allopathy: show only if practitioner + at least one row ---------- #}
+{% set allop_prac = doc.sr_allopathy_practitioner_name or "" %}
+{% set allop_prac_reg = doc.sr_allopathy_practitioner_reg or "" %}
+
+{# detect at least one useful row in sr_allopathy_drug_prescription #}
+{% set ans = namespace(has_rows=false) %}
+{% if doc.sr_allopathy_drug_prescription %}
+  {% for row in doc.sr_allopathy_drug_prescription %}
+    {% if row.sr_medication_name_print or row.medication_name or row.drug_name or row.medication or row.drug or row.item_name or row.drug_code %}
+      {% set ans.has_rows = true %}
+    {% endif %}
+  {% endfor %}
+{% endif %}
+
+{% if allop_prac and ans.has_rows %}
+<div class="hdr-wrap">
+  <table class="card">
+    <tr>
+      <td class="left" colspan="2" style="padding:0 !important;">
+        <table class="kv" style="width:100%;">
+          <tr>
+            <td class="stack" colspan="2">
+              <div class="title">Prescription (Allopathy)</div>
+              <div class="value">By: <b>{{ allop_prac }} (Reg No: {{ allop_prac_reg }})</b></div>
+            </td>
+          </tr>
+          <tr>
+            <td class="stack" colspan="2" style="padding:0 !important;">
+              <div class="value" style="padding:0;">
+                <table style="width:100%; border-collapse:collapse; font-size:10pt;">
+                  <thead>
+                    <tr style="background:#fafbfc;">
+                      <th style="border:1px solid #e8ebf0; padding:6px; width:40px; text-align:left;">Sr</th>
+                      <th style="border:1px solid #e8ebf0; padding:6px; width:220px; text-align:left;">Medication</th>
+                      <th style="border:1px solid #e8ebf0; padding:6px; width:110px; text-align:left;">Dosage</th>
+                      <th style="border:1px solid #e8ebf0; padding:6px; width:120px; text-align:left;">Period</th>
+                      <th style="border:1px solid #e8ebf0; padding:6px; width:120px; text-align:left;">Form</th>                    </tr>
+                  </thead>
+                  <tbody>
+                    {% for row in doc.sr_allopathy_drug_prescription %}
+                      {% set drug_name  = row.sr_medication_name_print or row.medication_name or row.drug_name or row.medication or row.drug or row.item_name or row.drug_code or "-" %}
+                      {% set dose_txt   = row.dosage or row.dosage_display or row.custom_dosage or "-" %}
+                      {% set period_txt = ((row.period|string) ~ " " ~ (row.period_uom or "")) if row.period is not none else (row.duration or row.custom_period or "-") %}
+                      {% set form_txt   = row.form or row.dosage_form or row.drug_form or "-" %}
+                      {% set instr_txt  = row.sr_drug_instruction or row.instructions or row.remarks or row.custom_instruction or "-" %}
+
+                      {% if drug_name != "-" or form_txt != "-" or dose_txt != "-" or period_txt != "-" or instr_txt != "-" %}
+                      <tr>
+                        <td style="border:1px solid #e8ebf0; padding:6px;">{{ loop.index }}</td>
+                        <td style="border:1px solid #e8ebf0; padding:6px; word-break:break-word;">{{ drug_name }}</td>
+                        <td style="border:1px solid #e8ebf0; padding:6px; word-break:break-word;">{{ dose_txt }}</td>
+                        <td style="border:1px solid #e8ebf0; padding:6px; word-break:break-word;">{{ period_txt }}</td>
+                        <td style="border:1px solid #e8ebf0; padding:6px; word-break:break-word;">{{ form_txt }}</td>
+                        <td style="border:1px solid #e8ebf0; padding:6px; word-break:break-word;">{{ instr_txt }}</td>
+                      </tr>
+                      {% endif %}
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </div>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</div>
+{% endif %}

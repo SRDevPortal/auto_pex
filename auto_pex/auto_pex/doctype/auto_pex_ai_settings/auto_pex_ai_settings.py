@@ -1,39 +1,43 @@
-import json
-
 import frappe
 from frappe.model.document import Document
 
 from auto_pex.ai.pasted_catalog import additional_ids, validate_mapping, validate_settings_content
 from auto_pex.ai.provider import validate_url
 from auto_pex.ai.schema import DraftError
+from auto_pex.ai.settings_policy import effective_rules
 
 
 class AutoPexAISettings(Document):
+	def onload(self):
+		from auto_pex.ai.provider import SYSTEM_PROMPT
+		from auto_pex.ai.reports import EXTRACTION_PROMPT
+
+		self.set_onload(
+			"default_prompts", {"draft_prompt": SYSTEM_PROMPT, "report_prompt": EXTRACTION_PROMPT}
+		)
+
 	def validate(self):
 		rows = validate_settings_content(self, require_content=bool(self.enabled))
 		for row in rows:
 			validate_mapping(row)
 		for name in additional_ids(self):
 			validate_mapping({"medication_id": name})
-		try:
-			rules = json.loads(self.medication_rules or "{}")
-			if not isinstance(rules, dict):
-				raise ValueError
-			for name, rule in rules.items():
+		rules = effective_rules(self)
+		for name, rule in rules.items():
+			for pack in rule.get("repeat_dispensing", []):
+				from auto_pex.ai.history import _linked_item_uoms
+
+				medicine = validate_mapping({"medication_id": name, "drug_code": pack["drug_code"]})
+				linked = next(row for row in medicine.get("linked_items") if row.item == pack["drug_code"])
 				if (
-					not name
-					or not isinstance(rule, dict)
-					or set(rule) - {"dosages", "periods", "drug_codes", "blocked"}
+					pack["dispensing_uom"] not in (_linked_item_uoms(linked) or [])
+					or not frappe.db.exists("Prescription Duration", pack["period"])
+					or ("drug_codes" in rule and pack["drug_code"] not in rule["drug_codes"])
+					or ("periods" in rule and pack["period"] not in rule["periods"])
 				):
-					raise ValueError
-				for key, value in rule.items():
-					if key == "blocked":
-						if not isinstance(value, bool):
-							raise ValueError
-					elif not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-						raise ValueError
-		except (ValueError, TypeError):
-			frappe.throw("Medication rules must match the documented JSON format.")
+					frappe.throw(
+						"Repeat pack rules require a permitted linked Item, UOM and prescription duration."
+					)
 		for field, minimum, maximum in (
 			("history_days", 1, 3650),
 			("history_limit", 1, 100),

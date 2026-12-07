@@ -9,6 +9,7 @@ from frappe.utils import add_to_date, now_datetime, strip_html
 
 from auto_pex.ai import history, investigations, prescriptions, provider, reports
 from auto_pex.ai.pasted_catalog import audit_configuration, validate_settings_content
+from auto_pex.ai.repeat import repeat_baseline
 from auto_pex.ai.schema import (
 	NOTE_FIELDS,
 	PROMPT_VERSION,
@@ -45,6 +46,13 @@ def get_settings():
 
 
 def config_hash(settings):
+	from auto_pex.ai.settings_policy import (
+		BASE_PROMPT_FIELDS,
+		PROMPT_FIELDS,
+		REQUEST_FIELDS,
+		quantity_defaults,
+	)
+
 	# A prompt-policy change invalidates drafts and queued jobs created under the old policy.
 	return fingerprint(
 		{
@@ -66,8 +74,12 @@ def config_hash(settings):
 					"max_medications",
 					"additional_medications",
 					"medication_rules",
+					*PROMPT_FIELDS,
+					*BASE_PROMPT_FIELDS,
+					*REQUEST_FIELDS,
 				)
 			},
+			"quantity_defaults": quantity_defaults(settings),
 		}
 	)
 
@@ -324,13 +336,18 @@ def generate_draft(draft_name):
 			frappe.db.commit()
 			stage = "proposal_validation"
 			proposal, adjustments = prescriptions.prepare_proposal(proposal, catalog)
-			validation = {"proposal": proposal, "adjustments": adjustments, "issues": []}
+			validation = {
+				"proposal": proposal,
+				"adjustments": adjustments,
+				"issues": [],
+				"repeat_baseline": repeat_baseline(context),
+			}
 			context["proposal_validation"] = validation
 			draft.context_json = json.dumps(context, default=str)
 			_persist(draft)
 			frappe.db.commit()
 			proposal, validation["issues"] = prescriptions.validate_for_review(
-				proposal, catalog, history.source_ids(context), settings.max_medications
+				proposal, catalog, history.source_ids(context), settings.max_medications, context=context
 			)
 			validation["outcome"] = proposal["outcome"]
 			validation["missing_information"] = proposal["missing_information"]
@@ -526,8 +543,9 @@ def approve_draft(name, modified):
 		raise DraftError(
 			"The AI could not support a draft. Regenerate with complete notes or prescribe manually."
 		)
-	validate_proposal(proposal, history.source_ids(context), settings.max_medications)
-	history.validate_catalog(proposal, catalog)
+	prescriptions.validate_complete(
+		proposal, catalog, history.source_ids(context), settings.max_medications, context
+	)
 	for category, table in TABLES.items():
 		rows = [row for row in proposal["items"] if row["medication_class"] == category]
 		if rows and not doc.meta.has_field(table):

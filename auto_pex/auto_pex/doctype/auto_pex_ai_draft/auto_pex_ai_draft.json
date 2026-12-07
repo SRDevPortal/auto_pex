@@ -8,30 +8,31 @@
   "patient",
   "status",
   "requested_by",
-  "input_hash",
-  "settings_hash",
-  "context_hash",
-  "expected_status",
-  "input_snapshot",
-  "context_json",
-  "catalog_json",
-  "configuration_json",
-  "original_response",
-  "summary",
-  "warnings",
-  "instruction",
+  "review_html",
   "items",
+  "instruction",
+  "warnings",
   "review_notes",
   "concerns_resolved",
   "reviewed_by",
   "reviewed_practitioner",
   "reviewed_at",
+  "technical_details",
+  "context_json",
+  "summary",
+  "original_response",
+  "failure_reason",
+  "catalog_json",
+  "configuration_json",
+  "input_snapshot",
+  "input_hash",
+  "settings_hash",
+  "context_hash",
+  "expected_status",
   "model",
   "prompt_version",
   "response_id",
-  "usage_json",
-  "failure_reason",
-  "review_html"
+  "usage_json"
  ],
  "fields": [
   {
@@ -98,14 +99,15 @@
    "label": "Encounter Snapshot",
    "fieldtype": "Code",
    "options": "JSON",
-   "hidden": 1
+   "hidden": 0
   },
   {
    "read_only": 1,
    "fieldname": "context_json",
-   "label": "Clinical History Used",
+   "label": "Clinical History Used (raw JSON)",
    "fieldtype": "Code",
-   "options": "JSON"
+   "options": "JSON",
+   "hidden": 0
   },
   {
    "read_only": 1,
@@ -113,7 +115,7 @@
    "label": "Medication Catalog Used",
    "fieldtype": "Code",
    "options": "JSON",
-   "hidden": 1
+   "hidden": 0
   },
   {
    "read_only": 1,
@@ -204,7 +206,7 @@
    "label": "Token Usage",
    "fieldtype": "Code",
    "options": "JSON",
-   "hidden": 1
+   "hidden": 0
   },
   {
    "read_only": 1,
@@ -215,7 +217,7 @@
   {
    "read_only": 0,
    "fieldname": "review_html",
-   "label": "Prescription Comparison",
+   "label": "Clinical History Used",
    "fieldtype": "HTML"
   },
   {
@@ -223,7 +225,13 @@
    "label": "Configuration Used",
    "fieldtype": "Long Text",
    "read_only": 1,
-   "hidden": 1
+   "hidden": 0
+  },
+  {
+   "fieldname": "technical_details",
+   "label": "Technical details",
+   "fieldtype": "Section Break",
+   "collapsible": 1
   }
  ],
  "sort_field": "modified",

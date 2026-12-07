@@ -122,22 +122,39 @@ def prepare_proposal(proposal, catalog):
 	return prepared, adjustments
 
 
-def validate_for_review(proposal, catalog, source_ids, max_items):
-	"""Unresolved supply goes to review without accepting a partial prescription."""
+def collect_issues(proposal, catalog, source_ids, max_items, context=None):
+	"""Run every applicable check; malformed fields must not hide other discrepancies."""
+	from auto_pex.ai.dosage import dosage_issues
 	from auto_pex.ai.history import validate_catalog
+	from auto_pex.ai.repeat import evidence_issues, pack_issues
 
 	issues = []
+	if context is not None and isinstance(proposal, dict):
+		issues.extend(evidence_issues(proposal, context, source_ids))
 	try:
 		validate_proposal(proposal, source_ids, max_items)
 	except ProposalValidationError as exc:
-		if any(not issue.get("row") or issue["field"] not in DISPENSING_FIELDS for issue in exc.issues):
-			raise
 		issues.extend(exc.issues)
-	# Check every other catalog constraint even if supply values were missing.
-	try:
-		validate_catalog(proposal, catalog)
-	except ProposalValidationError as exc:
-		issues.extend(exc.issues)
+	if isinstance(proposal, dict) and isinstance(proposal.get("items"), list):
+		try:
+			validate_catalog(proposal, catalog)
+		except ProposalValidationError as exc:
+			issues.extend(exc.issues)
+		if context is not None:
+			issues.extend(pack_issues(proposal, catalog, context))
+		issues.extend(dosage_issues(proposal, catalog))
+	return [issue for index, issue in enumerate(issues) if issue not in issues[:index]]
+
+
+def validate_complete(proposal, catalog, source_ids, max_items, context):
+	issues = collect_issues(proposal, catalog, source_ids, max_items, context)
+	if issues:
+		raise ProposalValidationError(issues)
+
+
+def validate_for_review(proposal, catalog, source_ids, max_items, context=None):
+	"""Unresolved supply goes to review without accepting a partial prescription."""
+	issues = collect_issues(proposal, catalog, source_ids, max_items, context)
 	if any(not issue.get("row") or issue["field"] not in DISPENSING_FIELDS for issue in issues):
 		raise ProposalValidationError(issues)
 	if not issues:

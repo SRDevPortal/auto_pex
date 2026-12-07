@@ -12,40 +12,44 @@
   "approved_status",
   "model",
   "openai_api_key",
+  "draft_max_output_tokens",
+  "request_timeout",
+  "retry_limit",
+  "prompt_settings_section",
+  "prescribing_constraints",
+  "base_prompt_section",
+  "draft_prompt",
+  "load_default_draft_prompt",
+  "repeat_settings_section",
+  "repeat_instructions",
+  "quantity_defaults_section",
+  "quantity_instructions",
+  "quantity_defaults",
+  "dosage_settings_section",
+  "dosage_instructions",
+  "review_settings_section",
+  "review_instructions",
+  "history_settings_section",
+  "data_instructions",
   "history_source",
   "history_url",
   "history_authorization",
   "history_days",
   "history_limit",
-  "request_timeout",
-  "retry_limit",
-  "max_medications",
+  "catalog_settings_section",
+  "catalog_instructions",
   "medicine_catalog",
-  "prescribing_constraints",
   "additional_medications",
-  "medication_rules"
+  "max_medications",
+  "advanced_rules_section",
+  "medication_rules",
+  "report_settings_section",
+  "report_model",
+  "report_max_output_tokens",
+  "report_prompt",
+  "load_default_report_prompt"
  ],
  "fields": [
-  {
-   "fieldname": "medication_rules",
-   "label": "Enforced Medication Rules",
-   "fieldtype": "Code",
-   "options": "JSON",
-   "description": "Optional JSON object keyed by Medication ID, with allowed dosages, periods, drug_codes arrays and/or blocked boolean. Enforced on generation, editing and approval. See README."
-  },
-  {
-   "fieldname": "automation_user",
-   "label": "Automation User",
-   "fieldtype": "Link",
-   "options": "User",
-   "description": "Enabled reviewer with read access to encounters, patients, laboratory results, attached Files and prescription catalogs. Background generation uses this user\u2019s permissions."
-  },
-  {
-   "fieldname": "additional_medications",
-   "label": "Additional Permitted Medications",
-   "fieldtype": "Small Text",
-   "description": "Exact Medication IDs, one per line. Combined with pasted catalog and historical medications (150 unique IDs maximum). Enforced Medication Rules always apply."
-  },
   {
    "fieldname": "enabled",
    "label": "Enable AI Follow-up Drafts",
@@ -57,6 +61,13 @@
    "label": "Generate when eligible encounter is saved",
    "fieldtype": "Check",
    "default": "0"
+  },
+  {
+   "fieldname": "automation_user",
+   "label": "Automation User",
+   "fieldtype": "Link",
+   "options": "User",
+   "description": "Enabled reviewer with read access to encounters, patients, laboratory results, attached Files and prescription catalogs. Background generation uses this user’s permissions."
   },
   {
    "fieldname": "eligible_status",
@@ -88,6 +99,122 @@
    "fieldtype": "Password"
   },
   {
+   "fieldname": "draft_max_output_tokens",
+   "label": "Maximum Draft Response Tokens",
+   "fieldtype": "Int",
+   "default": "6000",
+   "description": "1,000–32,000. Must be supported by the selected model. Incomplete responses fail review; they are never applied."
+  },
+  {
+   "fieldname": "request_timeout",
+   "label": "Request Timeout (seconds)",
+   "fieldtype": "Int",
+   "default": "60"
+  },
+  {
+   "fieldname": "retry_limit",
+   "label": "Transient Request Retries",
+   "fieldtype": "Int",
+   "default": "1"
+  },
+  {
+   "fieldname": "prompt_settings_section",
+   "label": "Clinic Prescribing Instructions",
+   "fieldtype": "Section Break",
+   "collapsible": 1
+  },
+  {
+   "fieldname": "prescribing_constraints",
+   "label": "Prescription Instructions / Prompt",
+   "fieldtype": "Long Text",
+   "description": "Team-maintained clinic prescribing instructions, sent with every draft. All editable prompts together must fit 200,000 UTF-8 bytes. Exact ERP validation and enforced medicine rules always apply."
+  },
+  {
+   "fieldname": "base_prompt_section",
+   "label": "Base Drafting Prompt",
+   "fieldtype": "Section Break",
+   "collapsible": 1
+  },
+  {
+   "fieldname": "draft_prompt",
+   "label": "Base Drafting Prompt",
+   "fieldtype": "Long Text",
+   "description": "Editable base prompt. Leave blank to use the built-in prompt, or load it below and edit it. Application validation and the mandatory output contract always apply. Save and regenerate drafts after changes."
+  },
+  {
+   "fieldname": "load_default_draft_prompt",
+   "label": "Load Built-in Drafting Prompt",
+   "fieldtype": "Button",
+   "description": "Copies the current built-in prompt into the editor. Review and Save to use it."
+  },
+  {
+   "fieldname": "repeat_settings_section",
+   "label": "Repeat Prescription Instructions",
+   "fieldtype": "Section Break",
+   "collapsible": 1
+  },
+  {
+   "fieldname": "repeat_instructions",
+   "label": "Repeat Prescription Instructions",
+   "fieldtype": "Long Text",
+   "description": "Clinic guidance for interpreting repeat requests and explaining discrepancies. The selected prior prescription and source evidence are still validated."
+  },
+  {
+   "fieldname": "quantity_defaults_section",
+   "label": "Quantities and Pack Defaults",
+   "fieldtype": "Section Break",
+   "collapsible": 1
+  },
+  {
+   "fieldname": "quantity_instructions",
+   "label": "Quantity Instructions",
+   "fieldtype": "Long Text",
+   "description": "Explain approved dispensing guidance and when to request clarification. Use Quantity Defaults below for exact counts enforced by ERP. Clear medicine-specific current Order/same-day Followup counts take priority over defaults."
+  },
+  {
+   "fieldname": "quantity_defaults",
+   "label": "Quantity Defaults",
+   "fieldtype": "Table",
+   "options": "Auto Pex AI Quantity Default",
+   "description": "Positive whole counts in a unit permitted by the linked Item. Adding a rule does not add the medicine to the permitted catalog. Do not duplicate the same rule in Enforced Medication Rules."
+  },
+  {
+   "fieldname": "dosage_settings_section",
+   "label": "Dosage and Administration Directions",
+   "fieldtype": "Section Break",
+   "collapsible": 1
+  },
+  {
+   "fieldname": "dosage_instructions",
+   "label": "Dosage and Directions Instructions",
+   "fieldtype": "Long Text",
+   "description": "Clinic guidance for dose, frequency, duration and administration wording. Must use permitted ERP values; unchanged repeats preserve existing directions and dosage schedules remain validated."
+  },
+  {
+   "fieldname": "review_settings_section",
+   "label": "Review Language and Explanations",
+   "fieldtype": "Section Break",
+   "collapsible": 1
+  },
+  {
+   "fieldname": "review_instructions",
+   "label": "Review Explanation Instructions",
+   "fieldtype": "Long Text",
+   "description": "Choose the language, tone and detail of AI summaries, rationales, warnings and missing-information explanations. For example: use simple English and explain quantity changes with source references."
+  },
+  {
+   "fieldname": "history_settings_section",
+   "label": "Clinical History and Data",
+   "fieldtype": "Section Break",
+   "collapsible": 1
+  },
+  {
+   "fieldname": "data_instructions",
+   "label": "Clinical Data Interpretation Instructions",
+   "fieldtype": "Long Text",
+   "description": "Guidance for interpreting current notes, previous prescriptions, same-day followups, laboratory results and reports. This changes AI guidance; history access and collection are controlled by the source and limits below."
+  },
+  {
    "fieldname": "history_source",
    "label": "History Source",
    "fieldtype": "Select",
@@ -97,13 +224,15 @@
   {
    "fieldname": "history_url",
    "label": "Remote History GET Endpoint",
-   "fieldtype": "Data"
+   "fieldtype": "Data",
+   "depends_on": "eval:doc.history_source==\"Remote read-only API\""
   },
   {
    "fieldname": "history_authorization",
    "label": "Remote Authorization Header",
    "fieldtype": "Password",
-   "description": "Full Authorization value for a read-only service account, e.g. token key:secret. Sent only to the configured HTTPS endpoint."
+   "description": "Full Authorization value for a read-only service account, e.g. token key:secret. Sent only to the configured HTTPS endpoint.",
+   "depends_on": "eval:doc.history_source==\"Remote read-only API\""
   },
   {
    "fieldname": "history_days",
@@ -120,16 +249,28 @@
    "description": "Maximum prior encounters, and independently the maximum combined Lab Test / laboratory Observation records. Truncation is flagged for review."
   },
   {
-   "fieldname": "request_timeout",
-   "label": "Request Timeout (seconds)",
-   "fieldtype": "Int",
-   "default": "60"
+   "fieldname": "catalog_settings_section",
+   "label": "Medicine Catalog and Formulations",
+   "fieldtype": "Section Break",
+   "collapsible": 1
   },
   {
-   "fieldname": "retry_limit",
-   "label": "Transient Request Retries",
-   "fieldtype": "Int",
-   "default": "1"
+   "fieldname": "catalog_instructions",
+   "label": "Medicine Catalog Instructions",
+   "fieldtype": "Long Text",
+   "description": "Explain clinic terminology, formulations and catalog usage. Exact Medication and linked Item codes and enforced medicine rules remain mandatory."
+  },
+  {
+   "fieldname": "medicine_catalog",
+   "label": "Medicine Catalog and Formulations",
+   "fieldtype": "Long Text",
+   "description": "Paste CSV with required medication_id,formulation; optional code,name,drug_code. Quote commas and multiline values. Maximum 500,000 UTF-8 bytes and 150 unique medicines across pasted, additional and historical lists. No content is truncated."
+  },
+  {
+   "fieldname": "additional_medications",
+   "label": "Additional Permitted Medications",
+   "fieldtype": "Small Text",
+   "description": "Exact Medication IDs, one per line. Combined with pasted catalog and historical medications (150 unique IDs maximum). Enforced Medication Rules always apply."
   },
   {
    "fieldname": "max_medications",
@@ -138,16 +279,48 @@
    "default": "20"
   },
   {
-   "fieldname": "prescribing_constraints",
-   "label": "Prescription Instructions / Prompt",
-   "fieldtype": "Long Text",
-   "description": "Complete team-maintained prescribing instructions, sent with every request. Maximum 200,000 UTF-8 bytes. Enforced Medication Rules and exact ERP validation always apply."
+   "fieldname": "advanced_rules_section",
+   "label": "Enforced Medicine Rules",
+   "fieldtype": "Section Break",
+   "collapsible": 1
   },
   {
-   "fieldname": "medicine_catalog",
-   "label": "Medicine Catalog and Formulations",
+   "fieldname": "medication_rules",
+   "label": "Enforced Medication Rules",
+   "fieldtype": "Code",
+   "options": "JSON",
+   "description": "Optional JSON restrictions by Medication ID: allowed dosages, periods, drug_codes, blocked, and legacy repeat_dispensing. Use Quantity Defaults for new count rules. Prompt text cannot bypass these restrictions or ERP validation."
+  },
+  {
+   "fieldname": "report_settings_section",
+   "label": "Report Reading",
+   "fieldtype": "Section Break",
+   "collapsible": 1
+  },
+  {
+   "fieldname": "report_model",
+   "label": "Report Reading Model",
+   "fieldtype": "Data",
+   "description": "Optional model for PDF/image report extraction. Blank uses the drafting model. Choose a model that supports the supplied attachments and structured output."
+  },
+  {
+   "fieldname": "report_max_output_tokens",
+   "label": "Maximum Report Response Tokens",
+   "fieldtype": "Int",
+   "default": "12000",
+   "description": "1,000–32,000. Must be supported by the report model. Increase for long reports; incomplete extraction still stops drafting."
+  },
+  {
+   "fieldname": "report_prompt",
+   "label": "Report Reading Prompt",
    "fieldtype": "Long Text",
-   "description": "Paste CSV with required medication_id,formulation; optional code,name,drug_code. Quote commas and multiline values. Maximum 500,000 UTF-8 bytes and 150 unique medicines across pasted, additional and historical lists. No content is truncated."
+   "description": "Instructions for extracting clinical report contents. Leave blank for the built-in prompt. Extraction must still cover all pages, retain clinical values and identify unreadable content. This prompt is used only for reading reports."
+  },
+  {
+   "fieldname": "load_default_report_prompt",
+   "label": "Load Built-in Report Prompt",
+   "fieldtype": "Button",
+   "description": "Copies the current built-in prompt into the editor. Review and Save to use it."
   }
  ],
  "sort_field": "modified",

@@ -3,8 +3,7 @@ import json
 import frappe
 from frappe.model.document import Document
 
-from auto_pex.ai import history
-from auto_pex.ai.schema import validate_proposal
+from auto_pex.ai import history, prescriptions
 from auto_pex.ai.workflow import EDITABLE, check_reviewer, proposal_from_draft
 
 
@@ -32,8 +31,13 @@ class AutoPexAIDraft(Document):
 		proposal = proposal_from_draft(self)
 		context = json.loads(self.context_json)
 		settings = frappe.get_single("Auto Pex AI Settings")
-		validate_proposal(proposal, history.source_ids(context), settings.max_medications)
-		history.validate_catalog(proposal, json.loads(self.catalog_json))
+		prescriptions.validate_complete(
+			proposal,
+			json.loads(self.catalog_json),
+			history.source_ids(context),
+			settings.max_medications,
+			context,
+		)
 
 	def on_trash(self):
 		frappe.throw(

@@ -7,6 +7,15 @@ import json
 import frappe
 
 from auto_pex.ai.schema import PROMPT_VERSION, TABLES, DraftError
+from auto_pex.ai.settings_policy import (
+	BASE_PROMPT_FIELDS,
+	PROMPT_FIELDS,
+	REQUEST_FIELDS,
+	RESPONSE_LIMITS,
+	effective_rules,
+	quantity_defaults,
+	response_limit,
+)
 
 MAX_CATALOG_BYTES = 500_000
 MAX_INSTRUCTION_BYTES = 200_000
@@ -102,6 +111,14 @@ def validate_mapping(row):
 def validate_settings_content(settings, *, require_content=False):
 	instructions = settings.get("prescribing_constraints") or ""
 	check_size(instructions, MAX_INSTRUCTION_BYTES, "Prescription instructions")
+	parts = [instructions]
+	for field, label in {**PROMPT_FIELDS, **BASE_PROMPT_FIELDS}.items():
+		value = settings.get(field) or ""
+		check_size(value, MAX_INSTRUCTION_BYTES, label)
+		parts.append(value)
+	check_size("\n".join(parts), MAX_INSTRUCTION_BYTES, "Combined prescription instructions")
+	for field in RESPONSE_LIMITS:
+		response_limit(settings, field)
 	rows = parse_catalog(settings.get("medicine_catalog") or "")
 	if require_content and (not rows or not instructions.strip()):
 		raise DraftError(
@@ -113,7 +130,8 @@ def validate_settings_content(settings, *, require_content=False):
 
 
 def audit_configuration(settings, instructions):
-	from auto_pex.ai.reports import EXTRACTION_PROMPT, READER_VERSION
+	from auto_pex.ai.provider import report_instructions_for
+	from auto_pex.ai.reports import READER_VERSION
 
 	# Never snapshot API keys or authorization headers.
 	return json.dumps(
@@ -127,9 +145,17 @@ def audit_configuration(settings, instructions):
 			"medicine_catalog": settings.get("medicine_catalog") or "",
 			"instructions_sent": instructions,
 			"report_reader_version": READER_VERSION,
-			"report_reader_instructions": EXTRACTION_PROMPT,
+			"report_reader_instructions": report_instructions_for(settings),
 			"additional_medications": settings.get("additional_medications") or "",
 			"medication_rules": settings.get("medication_rules") or "{}",
+			**{field: settings.get(field) or "" for field in (*PROMPT_FIELDS, *BASE_PROMPT_FIELDS)},
+			**{field: settings.get(field) for field in REQUEST_FIELDS},
+			"effective_report_model": settings.get("report_model") or settings.model,
+			"effective_response_limits": {
+				field: response_limit(settings, field) for field in RESPONSE_LIMITS
+			},
+			"quantity_defaults": quantity_defaults(settings),
+			"effective_medication_rules": effective_rules(settings),
 			"history_days": settings.get("history_days"),
 			"history_limit": settings.get("history_limit"),
 		},

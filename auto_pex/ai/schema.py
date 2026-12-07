@@ -29,7 +29,9 @@ RX_FIELDS = (
 	"auto_pex_dispensing_quantity",
 	"auto_pex_dispensing_uom",
 )
-PROMPT_VERSION = "followup-v9-item-dispensing-uoms"
+PROMPT_VERSION = "followup-v14-editable-draft-report-prompts"
+# Frappe Float fields use DECIMAL(21,9): whole pack counts must fit 12 integer digits.
+MAX_PACK_COUNT = 999_999_999_999
 
 
 def object_schema(properties):
@@ -87,6 +89,9 @@ def issue_message(issue):
 	message = f"{location}, field {issue['field']}: {issue['reason']}."
 	if issue.get("allowed_values"):
 		message += " Allowed values: " + ", ".join(issue["allowed_values"]) + "."
+	for key, label in (("medication", "Medication"), ("source_id", "Source"), ("expected_value", "Expected")):
+		if key in issue:
+			message += f" {label}: {issue[key]}."
 	return message
 
 
@@ -173,10 +178,26 @@ def validate_proposal(proposal, source_ids, max_items=20):
 		if not isinstance(row, dict):
 			continue
 		quantity = row.get("dispensing_quantity")
+		try:
+			finite_quantity = math.isfinite(quantity) if isinstance(quantity, int | float) else False
+		except OverflowError:
+			finite_quantity = False
 		if isinstance(quantity, int | float) and (
-			not math.isfinite(quantity) or isinstance(quantity, bool) or quantity <= 0
+			not finite_quantity or isinstance(quantity, bool) or quantity <= 0
 		):
 			issues.append(proposal_issue(index, "dispensing_quantity", "must be a finite positive number"))
+		elif (
+			isinstance(quantity, int | float) and row.get("dispensing_uom") in ("PCS", "Nos") and quantity % 1
+		):
+			issues.append(proposal_issue(index, "dispensing_quantity", "pack count must be a whole number"))
+		elif (
+			isinstance(quantity, int | float)
+			and row.get("dispensing_uom") in ("PCS", "Nos")
+			and quantity > MAX_PACK_COUNT
+		):
+			issues.append(
+				proposal_issue(index, "dispensing_quantity", "pack count exceeds the ERP storage limit")
+			)
 		for key in (
 			"medication",
 			"drug_code",

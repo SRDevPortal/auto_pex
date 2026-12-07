@@ -55,6 +55,8 @@ def _clinical_source(doc):
 		"modified": str(doc.modified),
 		"docstatus": doc.docstatus,
 		"status": doc.get("sr_encounter_status") or "",
+		"encounter_type": doc.get("sr_encounter_type") or "",
+		"created_at": str(doc.creation) if doc.get("creation") else "",
 		"notes": {key: doc.get(key) or "" for key in NOTE_FIELDS},
 		"instruction": doc.get("sr_pe_instruction") or "",
 		"prescriptions": [
@@ -85,9 +87,30 @@ def get_history(encounter, history_days=365, history_limit=20):
 			"encounter_date": ["between", [add_days(doc.encounter_date, -days), doc.encounter_date]],
 			"creation": ["<", doc.creation],
 		},
-		fields=["name"],
+		fields=["name", "encounter_date", "creation"],
 		order_by="encounter_date desc, creation desc",
 		limit_page_length=limit + 1,
+	)
+	# A later same-day Followup can qualify the current order. Keep it distinct from
+	# historical prescriptions and include it in the same permission-checked window.
+	later_followups = frappe.get_list(
+		"Patient Encounter",
+		filters={
+			"patient": doc.patient,
+			"name": ["!=", doc.name],
+			"docstatus": ["!=", 2],
+			"encounter_date": doc.encounter_date,
+			"creation": [">=", doc.creation],
+			"sr_encounter_type": "Followup",
+		},
+		fields=["name", "encounter_date", "creation"],
+		order_by="creation desc",
+		limit_page_length=limit + 1,
+	)
+	names = sorted(
+		{entry.name: entry for entry in [*names, *later_followups]}.values(),
+		key=lambda entry: (str(entry.encounter_date), str(entry.creation), entry.name),
+		reverse=True,
 	)
 	records = []
 	for entry in names[:limit]:
@@ -155,6 +178,8 @@ def normalize_history(data, encounter, history_days=None, history_limit=None):
 					"modified": str(source["modified"]),
 					"docstatus": source["docstatus"],
 					"status": str(source.get("status") or ""),
+					"encounter_type": str(source.get("encounter_type") or ""),
+					"created_at": str(source.get("created_at") or ""),
 					"notes": notes,
 					"prescriptions": rx,
 					"instruction": str(source.get("instruction") or ""),
@@ -326,7 +351,9 @@ def medication_catalog(context, settings):
 		raise error
 	if not medications:
 		raise DraftError("No active, supported medications were found for the clinical history.")
-	catalog = {"medications": medications, "rules": json.loads(settings.get("medication_rules") or "{}")}
+	from auto_pex.ai.settings_policy import effective_rules
+
+	catalog = {"medications": medications, "rules": effective_rules(settings)}
 	for key, doctype in (
 		("dosages", "Prescription Dosage"),
 		("periods", "Prescription Duration"),
@@ -366,15 +393,22 @@ def validate_catalog(proposal, catalog):
 	allowed = {row["medication"]: row for row in catalog["medications"]}
 	issues = []
 	for index, row in enumerate(proposal["items"], 1):
-		medicine = allowed.get(row["medication"])
+		if not isinstance(row, dict):
+			continue  # Schema validation reports malformed rows.
+		medicine = allowed.get(row.get("medication")) if isinstance(row.get("medication"), str) else None
 		if not medicine:
 			issues.append(proposal_issue(index, "medication", "not in the permitted catalog"))
 			continue
-		if medicine["medication_class"] != row["medication_class"]:
+		if medicine["medication_class"] != row.get("medication_class"):
 			issues.append(proposal_issue(index, "medication_class", "does not match the catalog medication"))
-		if row["drug_code"] not in medicine["drug_codes"]:
+		if row.get("drug_code") not in medicine["drug_codes"]:
 			issues.append(
-				proposal_issue(index, "drug_code", "does not belong to this medication or is disabled")
+				proposal_issue(
+					index,
+					"drug_code",
+					"does not belong to this medication or is disabled",
+					allowed_values=medicine["drug_codes"],
+				)
 			)
 		else:
 			permitted_uoms = medicine.get("drug_code_uoms", {}).get(row["drug_code"], [])
@@ -394,10 +428,10 @@ def validate_catalog(proposal, catalog):
 		):
 			if row.get(field) not in catalog.get(key, []):
 				issues.append(proposal_issue(index, field, "not in the permitted reference catalog"))
-		if medicine["dosage_form"] and row["dosage_form"] != medicine["dosage_form"]:
+		if medicine["dosage_form"] and row.get("dosage_form") != medicine["dosage_form"]:
 			issues.append(proposal_issue(index, "dosage_form", "does not match the catalog medication"))
 		mapping = medicine.get("pasted_knowledge") or {}
-		if mapping.get("drug_code") and row["drug_code"] != mapping["drug_code"]:
+		if mapping.get("drug_code") and row.get("drug_code") != mapping["drug_code"]:
 			issues.append(
 				proposal_issue(index, "drug_code", "differs from the explicit pasted catalog mapping")
 			)
@@ -407,7 +441,7 @@ def validate_catalog(proposal, catalog):
 				proposal_issue(index, "medication", "blocked by configured prescribing constraints")
 			)
 		for field, key in (("dosage", "dosages"), ("period", "periods"), ("drug_code", "drug_codes")):
-			if key in rule and row[field] not in rule[key]:
+			if key in rule and row.get(field) not in rule[key]:
 				issues.append(proposal_issue(index, field, "violates configured prescribing constraints"))
 	if issues:
 		raise ProposalValidationError(issues)

@@ -1,0 +1,101 @@
+{
+  "verified_on": "2026-12-02",
+  "scope": "Local Auto Pex changes; Bharat accessed only through GET requests. No model requests or production clinical writes.",
+  "tests": {
+    "python_application": 170,
+    "javascript": 9,
+    "supplied_offline_mock": 4,
+    "local_database_smoke": "passed; synthetic records rolled back",
+    "lint": "passed",
+    "diff_whitespace": "passed"
+  },
+  "bharat_readonly": {
+    "failed_drafts_checked": 6,
+    "complete_saved_proposals_replayed": 1,
+    "incomplete_saved_inputs": 5,
+    "original_failed_proposal": "rejected with 13 findings; zero accepted rows",
+    "baseline_submitted_and_matches_live": true,
+    "medications_and_linked_items_checked": 8,
+    "all_saved_item_codes_match_live": true,
+    "synthetic_baseline_repeat": "accepted",
+    "synthetic_quantity_override_3_over_default_1": "accepted",
+    "wrong_quantity_and_item": "rejected",
+    "production_automatic_generation": 0,
+    "new_settings_fields_deployed": false,
+    "clinical_writes": 0
+  },
+  "fixes_during_review": [
+    "'No change in condition' no longer falsely negates or blocks a repeat.",
+    "Repeat requests in the separate Encounter Instructions field receive scope and quantity validation.",
+    "Duplicate medicines in the baseline require reconciliation instead of silently collapsing.",
+    "Extreme numeric values produce findings instead of crashing; pack counts must fit ERP storage.",
+    "Malformed proposal-field matrix verifies remaining rows continue to receive validation."
+  ],
+  "limits": [
+    "Five earlier failed drafts do not contain all saved inputs needed for exact proposal replay.",
+    "Positive replay counts are synthetic software-test values, not a clinical prescription or installed clinic defaults.",
+    "No real model call, deployed worker run, production approval, or print acceptance was performed.",
+    "Local Bharat print fix is prepared and tested; production template remains unchanged and live print acceptance is pending.",
+    "Passing tests do not establish absence of every possible bug."
+  ],
+  "print_directions_followup": {
+    "production_access": "GET only; refreshed custom print HTML; zero writes",
+    "local_site": "site1.local",
+    "local_format": "Bharat Patient Encounter",
+    "default_print_selection_changed": false,
+    "saved_comment": "displayed in all three medicine tables; blank comment retains legacy instruction fallback",
+    "layout": "only six instruction assignment/output replacements",
+    "regression_tests": 7,
+    "application_python_tests": 164,
+    "frappe_database_smoke": "passed; synthetic format and Version rolled back",
+    "local_template_saved": true,
+    "standalone_pdf": "passed; directions and second line present three times",
+    "erp_pdf_route": "blocked by missing built-asset manifest; standalone wkhtmltopdf used for PDF check",
+    "production_deployed": false
+  },
+  "settings_controls_followup": {
+    "local_site": "site1.local",
+    "collapsible_sections": 10,
+    "workflow_and_connection_controls": "visible at the top as before",
+    "existing_settings_preserved": true,
+    "editable_controls": [
+      "base drafting prompt",
+      "clinic prescribing guidance",
+      "repeat guidance",
+      "quantity guidance and exact pack defaults",
+      "dosage and administration guidance",
+      "review language",
+      "clinical-data interpretation and history source/limits",
+      "catalog guidance and formulations",
+      "enforced medication rules",
+      "report reading prompt/model/response budget",
+      "workflow statuses and automation",
+      "draft model/credential/response budget/timeouts/retries"
+    ],
+    "application_tests": 170,
+    "javascript_tests": 9,
+    "local_database_smoke": "passed; synthetic settings and records rolled back",
+    "mock_requests": "custom prompts, model and budgets verified without network/model calls",
+    "pending_draft_invalidation": "all new generation controls included in configuration fingerprint",
+    "audit": "effective prompts/model/budgets recorded; credentials excluded",
+    "local_metadata_reload": "passed; no existing settings changed",
+    "production_modified": false
+  },
+  "release_recheck": {
+    "python_unit_tests": 170,
+    "javascript_tests": 9,
+    "supplied_offline_mock_tests": 4,
+    "local_migrations": "passed twice to verify idempotence",
+    "asset_build": "passed",
+    "python_compilation": "passed",
+    "json_metadata": "passed",
+    "changed_file_lint_and_format": "passed",
+    "credential_scan": "no credential patterns found in tracked files",
+    "local_database_smoke_after_second_migration": "passed; synthetic records rolled back",
+    "print_database_smoke_after_second_migration": "passed; synthetic format and Version rolled back",
+    "full_frappe_runner": "blocked before normal execution by existing India Compliance test fixtures (zero-rate taxable GST / missing stock UOM); skip-test-record mode ran 183 tests and exposed missing shared Frappe test state rather than application failures",
+    "isolated_existing_mapping_tests": "8 of 9 passed with shared setup disabled; the remaining test could not create its fixture because the site's shared Sales Type: Fresh test record was absent",
+    "allow_tests_restored": false,
+    "production_modified": false
+  }
+}
