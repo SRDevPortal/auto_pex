@@ -216,7 +216,8 @@
    "fieldname": "prompt_settings_section",
    "label": "Clinic Prescribing Instructions",
    "fieldtype": "Section Break",
-   "collapsible": 1
+   "collapsible": 1,
+   "description": "Add the clinic's prescribing guidance here. It is sent with every draft; permitted medicines, validation rules and clinician approval still apply. Save changes and regenerate pending drafts to use them."
   },
   {
    "fieldname": "prescribing_constraints",
@@ -228,7 +229,8 @@
    "fieldname": "base_prompt_section",
    "label": "Base Drafting Prompt",
    "fieldtype": "Section Break",
-   "collapsible": 1
+   "collapsible": 1,
+   "description": "Set the AI's overall instructions for preparing a prescription draft. Leave the prompt blank to use the built-in instructions, or load and edit them below. All drafts still pass the same validation checks."
   },
   {
    "fieldname": "draft_prompt",
@@ -246,7 +248,8 @@
    "fieldname": "repeat_settings_section",
    "label": "Repeat Prescription Instructions",
    "fieldtype": "Section Break",
-   "collapsible": 1
+   "collapsible": 1,
+   "description": "Explain how the AI should handle repeat orders and changes in the current notes. Repeated medicines must be supported by the selected submitted prescription. Unclear requests such as REPEAT DONE need the reviewer to identify the intended prescription."
   },
   {
    "fieldname": "repeat_instructions",
@@ -258,7 +261,8 @@
    "fieldname": "quantity_defaults_section",
    "label": "Unit Defaults",
    "fieldtype": "Section Break",
-   "collapsible": 1
+   "collapsible": 1,
+   "description": "Set the permitted dispensing unit for each medicine, linked Item and duration. Configure planned pack counts in Medicine Form Rules. Staff record the actual supplied quantity when scanning the Sales Invoice."
   },
   {
    "fieldname": "quantity_instructions",
@@ -277,7 +281,8 @@
    "fieldname": "dosage_settings_section",
    "label": "Dosage and Administration Directions",
    "fieldtype": "Section Break",
-   "collapsible": 1
+   "collapsible": 1,
+   "description": "Guide dose, frequency, duration and written directions. For forms configured as Planned Packs, Dosage holds the pack count and Instruction holds how to use the medicine; other forms use administration schedules."
   },
   {
    "fieldname": "dosage_instructions",
@@ -289,19 +294,21 @@
    "fieldname": "review_settings_section",
    "label": "Review Language and Explanations",
    "fieldtype": "Section Break",
-   "collapsible": 1
+   "collapsible": 1,
+   "description": "Choose the language, tone and detail of the doctor's draft summary and explanations. The text must agree with the medicine rows and explain unresolved concerns; these instructions do not change the prescribed rows."
   },
   {
    "fieldname": "review_instructions",
    "label": "Review Explanation Instructions",
    "fieldtype": "Long Text",
-   "description": "Choose the language, tone and detail of AI summaries, rationales, warnings and missing-information explanations. For example: use simple English and explain quantity changes with source references."
+   "description": "Choose the language, tone and detail of AI summaries, rationales, warnings and missing-information explanations. For example: use simple English and explain medicine or planned-pack changes with source references."
   },
   {
    "fieldname": "history_settings_section",
    "label": "Clinical History and Data",
    "fieldtype": "Section Break",
-   "collapsible": 1
+   "collapsible": 1,
+   "description": "Choose where patient history is read from, how far back to look and how many records to include. Add guidance for interpreting notes, prescriptions and results. History is read only; limited history is flagged for review."
   },
   {
    "fieldname": "data_instructions",
@@ -347,7 +354,8 @@
    "fieldname": "catalog_settings_section",
    "label": "Medicine Catalog and Formulations",
    "fieldtype": "Section Break",
-   "collapsible": 1
+   "collapsible": 1,
+   "description": "Provide medicine IDs, formulations and clinic terminology for drafting. Each selected medicine must use a verified ERP Medication and its exact linked Item. Catalog size and the number of medicines in one draft have separate limits."
   },
   {
    "fieldname": "catalog_instructions",
@@ -359,38 +367,41 @@
    "fieldname": "medicine_catalog",
    "label": "Medicine Catalog and Formulations",
    "fieldtype": "Long Text",
-   "description": "Paste CSV with required medication_id,formulation; optional code,name,drug_code. Quote commas and multiline values. Maximum 500,000 UTF-8 bytes and 150 unique medicines across pasted, additional and historical lists. No content is truncated."
+   "description": "Paste CSV with required medication_id,formulation; optional code,name,drug_code. Quote commas and multiline values. Maximum 500,000 UTF-8 bytes; the combined pasted, additional and historical lists must fit Maximum Catalog Medicines. No content is truncated."
   },
   {
    "fieldname": "additional_medications",
    "label": "Additional Permitted Medications",
    "fieldtype": "Small Text",
-   "description": "Exact Medication IDs, one per line. Combined with pasted catalog and historical medications (150 unique IDs maximum). Enforced Medication Rules always apply."
+   "description": "Enter exact Medication IDs, one per line. These are combined with pasted and historical medicines within Maximum Catalog Medicines. Enforced Medication Rules always apply."
   },
   {
    "fieldname": "max_medications",
    "label": "Maximum Draft Medications",
    "fieldtype": "Int",
-   "default": "20"
+   "default": "20",
+   "description": "Maximum medicine rows allowed in one draft. This does not limit the catalog or allow medicines to be dropped from a repeat prescription."
   },
   {
    "fieldname": "advanced_rules_section",
    "label": "Enforced Medicine Rules",
    "fieldtype": "Section Break",
-   "collapsible": 1
+   "collapsible": 1,
+   "description": "Set restrictions for specific medicines, such as blocking a medicine or allowing only certain dosages, durations and linked Items. These checks apply during generation, review and approval; prompt instructions cannot override them."
   },
   {
    "fieldname": "medication_rules",
    "label": "Enforced Medication Rules",
    "fieldtype": "Code",
    "options": "JSON",
-   "description": "Optional JSON restrictions by Medication ID: allowed dosages, periods, drug_codes, blocked, and legacy repeat_dispensing. Use Quantity Defaults for new count rules. Prompt text cannot bypass these restrictions or ERP validation."
+   "description": "Optional JSON restrictions by Medication ID: dosages, periods, drug_codes, blocked, and repeat_dispensing unit rules. Use Unit Defaults for units and Medicine Form Rules for planned pack counts. Prompt text cannot bypass these restrictions or ERP validation."
   },
   {
    "fieldname": "report_settings_section",
    "label": "Report Reading",
    "fieldtype": "Section Break",
-   "collapsible": 1
+   "collapsible": 1,
+   "description": "Choose how clinical PDF and image attachments are read before drafting. Payment proofs are excluded. Incomplete or unreadable clinical reports stop drafting so the issue can be resolved."
   },
   {
    "fieldname": "report_model",
@@ -534,7 +545,8 @@
    "fieldname": "advanced_operations_section",
    "label": "Print and Background Processing",
    "fieldtype": "Section Break",
-   "collapsible": 1
+   "collapsible": 1,
+   "description": "Choose the prescription print format targeted by the directions-update command and how long a background draft job may run. Saving these settings does not change the print template or ERP print defaults. The timeout applies to newly queued jobs."
   },
   {
    "fieldname": "prescription_print_format",
