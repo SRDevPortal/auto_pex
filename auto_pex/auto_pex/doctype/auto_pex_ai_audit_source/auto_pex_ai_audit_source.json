@@ -1,0 +1,43 @@
+{
+ "doctype": "DocType",
+ "name": "Auto Pex AI Audit Source",
+ "module": "Auto Pex",
+ "engine": "InnoDB",
+ "autoname": "hash",
+ "field_order": [
+  "draft",
+  "source_doctype",
+  "source_name",
+  "require_exists"
+ ],
+ "fields": [
+  {
+   "fieldname": "draft",
+   "label": "Draft",
+   "fieldtype": "Link",
+   "read_only": 1,
+   "options": "Auto Pex AI Draft",
+   "search_index": 1
+  },
+  {
+   "fieldname": "source_doctype",
+   "label": "Source Doctype",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "source_name",
+   "label": "Source Name",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "require_exists",
+   "label": "Require Exists",
+   "fieldtype": "Check",
+   "read_only": 1
+  }
+ ],
+ "permissions": [],
+ "track_changes": 0
+}

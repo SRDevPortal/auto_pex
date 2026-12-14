@@ -105,7 +105,7 @@ class ReportScopeTests(ReportBase):
 			result = reports.manifest(previous, context(), local_history=False)
 		self.assertEqual([row["file_id"] for row in result], ["db34cf0c08"])
 		self.assertEqual(result[0]["mime"], "image/jpeg")
-		read.assert_called_once_with(report)
+		read.assert_called_once_with(report, None)
 
 	def test_explicit_payment_purpose_on_child_file_is_excluded(self):
 		doc = encounter()
@@ -277,7 +277,7 @@ class ReportScopeTests(ReportBase):
 		):
 			result = reports.manifest(doc, context(), local_history=False)
 		self.assertEqual([item["file_id"] for item in result], ["F1"])
-		read.assert_called_once_with(report)
+		read.assert_called_once_with(report, None)
 		self.assertEqual(query.call_args.kwargs["limit_page_length"], 0)
 
 	def test_explicit_clinical_reference_preserves_shared_payment_file(self):

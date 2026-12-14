@@ -15,6 +15,15 @@
   "draft_max_output_tokens",
   "request_timeout",
   "retry_limit",
+  "prescription_policy_section",
+  "dispensing_optional",
+  "prescription_form_rules",
+  "prescription_policy_initialized",
+  "repeat_potency_section",
+  "repeat_potency_enabled",
+  "repeat_potency_source_potency",
+  "repeat_potency_replacement_potency",
+  "repeat_potency_initialized",
   "prompt_settings_section",
   "prescribing_constraints",
   "base_prompt_section",
@@ -47,9 +56,95 @@
   "report_model",
   "report_max_output_tokens",
   "report_prompt",
-  "load_default_report_prompt"
+  "load_default_report_prompt",
+  "operational_limits_section",
+  "max_catalog_medications",
+  "report_max_files",
+  "report_max_file_mib",
+  "report_max_total_mib",
+  "report_max_pages",
+  "report_max_total_pages",
+  "item_units_section",
+  "allowed_item_uoms",
+  "route_settings_section",
+  "route_encounter_type",
+  "route_encounter_place",
+  "route_sales_type",
+  "payment_mapping_section",
+  "payment_attachment_mappings",
+  "advanced_operations_section",
+  "prescription_print_format",
+  "generation_timeout_seconds",
+  "operational_policy_initialized"
  ],
  "fields": [
+  {
+   "fieldname": "repeat_potency_section",
+   "label": "Repeat Potency Rule",
+   "fieldtype": "Section Break",
+   "collapsible": 1,
+   "description": "For a repeat, keep the original potency if still allowed. If unavailable or blocked, use the configured replacement only when exactly one allowed Medication matches the same medicine, pack size and form, with one verified linked Item. Explicit source-potency requests and ambiguous matches require clinician review. Historical prescriptions stay unchanged; exclusive orders take priority. Save and regenerate pending drafts after changes."
+  },
+  {
+   "fieldname": "repeat_potency_enabled",
+   "label": "Enable Repeat Potency Rule",
+   "fieldtype": "Check",
+   "default": "1",
+   "description": "Uncheck to prevent automatic potency replacement. Blocked or unavailable medicines still cannot be prescribed."
+  },
+  {
+   "fieldname": "repeat_potency_source_potency",
+   "label": "Source Potency",
+   "fieldtype": "Int",
+   "default": "30",
+   "reqd": 1,
+   "description": "The numeric potency recorded on the previous prescription. This does not read or change Strength."
+  },
+  {
+   "fieldname": "repeat_potency_replacement_potency",
+   "label": "Replacement Potency",
+   "fieldtype": "Int",
+   "default": "36",
+   "reqd": 1,
+   "description": "The numeric potency to look for in the current allowed Medication list when the source is unavailable."
+  },
+  {
+   "fieldname": "repeat_potency_initialized",
+   "label": "Repeat Potency Initialized",
+   "fieldtype": "Check",
+   "default": "0",
+   "hidden": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "prescription_policy_section",
+   "label": "Prescription and Billing Rules",
+   "fieldtype": "Section Break",
+   "collapsible": 1,
+   "description": "Configure planned packs and the meaning of Dosage for each medicine form. Save and regenerate pending drafts after changing these rules. Actual billed quantities still come from invoice scanning."
+  },
+  {
+   "fieldname": "dispensing_optional",
+   "label": "Dispensing Unit Is Optional",
+   "fieldtype": "Check",
+   "default": "1",
+   "description": "Allow a blank Dispensing Unit during review and approval. Uncheck to require a permitted unit. Dispensing Quantity is not used by Auto Pex."
+  },
+  {
+   "fieldname": "prescription_form_rules",
+   "label": "Medicine Form Rules",
+   "fieldtype": "Table",
+   "options": "Auto Pex AI Form Rule",
+   "description": "Current-order overrides apply only where enabled. Forms without a row use standard administration-schedule validation. These rules take precedence over legacy Quantity Defaults."
+  },
+  {
+   "fieldname": "prescription_policy_initialized",
+   "label": "Prescription Policy Initialized",
+   "fieldtype": "Check",
+   "default": "0",
+   "hidden": 1,
+   "read_only": 1
+  },
   {
    "fieldname": "enabled",
    "label": "Enable AI Follow-up Drafts",
@@ -67,7 +162,7 @@
    "label": "Automation User",
    "fieldtype": "Link",
    "options": "User",
-   "description": "Enabled reviewer with read access to encounters, patients, laboratory results, attached Files and prescription catalogs. Background generation uses this user’s permissions."
+   "description": "Enabled reviewer with read access to encounters, patients, laboratory results, attached Files and prescription catalogs. Background generation uses this user\u2019s permissions."
   },
   {
    "fieldname": "eligible_status",
@@ -103,7 +198,7 @@
    "label": "Maximum Draft Response Tokens",
    "fieldtype": "Int",
    "default": "6000",
-   "description": "1,000–32,000. Must be supported by the selected model. Incomplete responses fail review; they are never applied."
+   "description": "1,000\u201332,000. Must be supported by the selected model. Incomplete responses fail review; they are never applied."
   },
   {
    "fieldname": "request_timeout",
@@ -161,7 +256,7 @@
   },
   {
    "fieldname": "quantity_defaults_section",
-   "label": "Quantities and Pack Defaults",
+   "label": "Unit Defaults",
    "fieldtype": "Section Break",
    "collapsible": 1
   },
@@ -169,14 +264,14 @@
    "fieldname": "quantity_instructions",
    "label": "Quantity Instructions",
    "fieldtype": "Long Text",
-   "description": "Explain approved dispensing guidance and when to request clarification. Use Quantity Defaults below for exact counts enforced by ERP. Clear medicine-specific current Order/same-day Followup counts take priority over defaults."
+   "description": "Explain planned pack guidance and when to request clarification. Medicine Form Rules control pack counts in Dosage; Unit Defaults below control units. Auto Pex does not use a separate Dispensing Quantity."
   },
   {
    "fieldname": "quantity_defaults",
-   "label": "Quantity Defaults",
+   "label": "Unit Defaults",
    "fieldtype": "Table",
    "options": "Auto Pex AI Quantity Default",
-   "description": "Positive whole counts in a unit permitted by the linked Item. Adding a rule does not add the medicine to the permitted catalog. Do not duplicate the same rule in Enforced Medication Rules."
+   "description": "Unit defaults for each Medication, linked Item and duration. Historical dispensing counts are retained but ignored. Planned packs are configured in Medicine Form Rules."
   },
   {
    "fieldname": "dosage_settings_section",
@@ -308,7 +403,7 @@
    "label": "Maximum Report Response Tokens",
    "fieldtype": "Int",
    "default": "12000",
-   "description": "1,000–32,000. Must be supported by the report model. Increase for long reports; incomplete extraction still stops drafting."
+   "description": "1,000\u201332,000. Must be supported by the report model. Increase for long reports; incomplete extraction still stops drafting."
   },
   {
    "fieldname": "report_prompt",
@@ -321,6 +416,149 @@
    "label": "Load Built-in Report Prompt",
    "fieldtype": "Button",
    "description": "Copies the current built-in prompt into the editor. Review and Save to use it."
+  },
+  {
+   "fieldname": "operational_limits_section",
+   "label": "Catalog and Attachment Limits",
+   "fieldtype": "Section Break",
+   "collapsible": 1,
+   "description": "Save and regenerate pending drafts after changes. Reports over a limit fail clearly; they are never silently truncated. Other request and extraction safety limits still apply."
+  },
+  {
+   "fieldname": "max_catalog_medications",
+   "label": "Maximum Catalog Medicines",
+   "fieldtype": "Int",
+   "default": "150",
+   "reqd": 1,
+   "description": "Allowed range: 1\u20131000."
+  },
+  {
+   "fieldname": "report_max_files",
+   "label": "Maximum Report Files",
+   "fieldtype": "Int",
+   "default": "20",
+   "reqd": 1,
+   "description": "Allowed range: 1\u2013100."
+  },
+  {
+   "fieldname": "report_max_file_mib",
+   "label": "Maximum Report Size per File (MiB)",
+   "fieldtype": "Int",
+   "default": "10",
+   "reqd": 1,
+   "description": "Allowed range: 1\u201350."
+  },
+  {
+   "fieldname": "report_max_total_mib",
+   "label": "Maximum Total Report Size (MiB)",
+   "fieldtype": "Int",
+   "default": "40",
+   "reqd": 1,
+   "description": "Allowed range: 1\u2013200."
+  },
+  {
+   "fieldname": "report_max_pages",
+   "label": "Maximum Pages per PDF",
+   "fieldtype": "Int",
+   "default": "20",
+   "reqd": 1,
+   "description": "Allowed range: 1\u2013100."
+  },
+  {
+   "fieldname": "report_max_total_pages",
+   "label": "Maximum Total Report Pages",
+   "fieldtype": "Int",
+   "default": "100",
+   "reqd": 1,
+   "description": "Allowed range: 1\u2013500."
+  },
+  {
+   "fieldname": "item_units_section",
+   "label": "Allowed Item Units",
+   "fieldtype": "Section Break",
+   "collapsible": 1,
+   "description": "The linked Item stock unit must be listed here. Conversion units also require a positive conversion factor on that Item. This does not add dispensing quantity."
+  },
+  {
+   "fieldname": "allowed_item_uoms",
+   "label": "Allowed Item Units",
+   "fieldtype": "Table",
+   "options": "Auto Pex AI Allowed UOM",
+   "reqd": 1
+  },
+  {
+   "fieldname": "route_settings_section",
+   "label": "Eligible Encounter Route",
+   "fieldtype": "Section Break",
+   "collapsible": 1,
+   "description": "All three fields must match. Changing this route does not change repeat-source rules or clinician approval requirements."
+  },
+  {
+   "fieldname": "route_encounter_type",
+   "label": "Encounter Type",
+   "fieldtype": "Select",
+   "options": "Followup\nOrder\nAppointment",
+   "default": "Order",
+   "reqd": 1
+  },
+  {
+   "fieldname": "route_encounter_place",
+   "label": "Encounter Place",
+   "fieldtype": "Select",
+   "options": "Online\nOPD",
+   "default": "Online",
+   "reqd": 1
+  },
+  {
+   "fieldname": "route_sales_type",
+   "label": "Sales Type",
+   "fieldtype": "Link",
+   "options": "SR Sales Type",
+   "default": "Repeat",
+   "reqd": 1
+  },
+  {
+   "fieldname": "payment_mapping_section",
+   "label": "Payment Attachment Mappings",
+   "fieldtype": "Section Break",
+   "collapsible": 1,
+   "description": "Exact fields and child DocTypes that contain payment proofs. Explicit Clinical Report classification takes priority over inferred payment fields; explicit Payment Proof files are always excluded. Only map fields confirmed to hold payment proofs."
+  },
+  {
+   "fieldname": "payment_attachment_mappings",
+   "label": "Payment Attachment Mappings",
+   "fieldtype": "Table",
+   "options": "Auto Pex AI Payment Mapping"
+  },
+  {
+   "fieldname": "advanced_operations_section",
+   "label": "Print and Background Processing",
+   "fieldtype": "Section Break",
+   "collapsible": 1
+  },
+  {
+   "fieldname": "prescription_print_format",
+   "label": "Prescription Print Format",
+   "fieldtype": "Link",
+   "options": "Print Format",
+   "default": "Bharat Patient Encounter",
+   "description": "Target for the explicit directions-maintenance command. Saving this setting does not modify a print template or change ERP print defaults. The selected template must have the supported prescription layout."
+  },
+  {
+   "fieldname": "generation_timeout_seconds",
+   "label": "Background Generation Timeout (seconds)",
+   "fieldtype": "Int",
+   "default": "10800",
+   "reqd": 1,
+   "description": "60\u201321,600 seconds. Separate from the per-request timeout. Applies to newly queued jobs."
+  },
+  {
+   "fieldname": "operational_policy_initialized",
+   "label": "Operational Policy Initialized",
+   "fieldtype": "Check",
+   "default": "0",
+   "hidden": 1,
+   "read_only": 1
   }
  ],
  "sort_field": "modified",

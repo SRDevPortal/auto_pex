@@ -1,12 +1,16 @@
 frappe.ui.form.on("Patient Encounter", {
-	refresh(frm) {
+	async refresh(frm) {
 		if (frm.is_new() || !frappe.user.has_role("Auto Pex AI Reviewer")) return;
-		if (
-			frm.doc.sr_encounter_type !== "Order" ||
-			frm.doc.sr_encounter_place !== "Online" ||
-			frm.doc.sr_sales_type !== "Repeat"
-		)
-			return;
+		const name = frm.doc.name;
+		const request = (frm.__auto_pex_actions_request || 0) + 1;
+		frm.__auto_pex_actions_request = request;
+		const { message: actions } = await frappe.call({
+			method: "auto_pex.ai.workflow.encounter_actions",
+			args: { encounter: name },
+			type: "GET",
+		});
+		if (frm.doc.name !== name || frm.__auto_pex_actions_request !== request) return;
+		if (!actions?.view && !actions?.generate) return;
 		frm.add_custom_button(
 			__("View AI Drafts"),
 			() => {
@@ -14,6 +18,7 @@ frappe.ui.form.on("Patient Encounter", {
 			},
 			__("AI Follow-up")
 		);
+		if (!actions.generate) return;
 		const generate = async (regenerate) => {
 			if (frm.is_dirty()) {
 				frappe.msgprint(

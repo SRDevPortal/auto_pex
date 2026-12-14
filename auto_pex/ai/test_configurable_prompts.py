@@ -65,7 +65,13 @@ class ConfigurablePromptTests(Base):
 			config.draft_prompt = config.report_prompt = blank
 			self.assertEqual(
 				provider.instructions_for(config),
-				provider.SYSTEM_PROMPT + "\n" + config.prescribing_constraints,
+				provider.SYSTEM_PROMPT
+				+ "\n"
+				+ config.prescribing_constraints
+				+ "\n"
+				+ provider.policy_instructions(config)
+				+ "\n"
+				+ provider.DRAFT_CONTRACT,
 			)
 			self.assertEqual(provider.report_instructions_for(config), reports.EXTRACTION_PROMPT)
 		for field, default in RESPONSE_LIMITS.items():

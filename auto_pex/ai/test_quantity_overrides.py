@@ -9,7 +9,13 @@ import frappe
 from auto_pex.ai import history, prescriptions, provider, workflow
 from auto_pex.ai import test_followup as fixtures
 from auto_pex.ai.repeat import repeat_baseline
-from auto_pex.ai.schema import TABLES, ProposalValidationError, encounter_snapshot, fingerprint
+from auto_pex.ai.schema import (
+	TABLES,
+	ProposalValidationError,
+	encounter_snapshot,
+	fingerprint,
+	without_dispensing_quantity,
+)
 from auto_pex.ai.test_followup import Base
 from auto_pex.ai.test_repeat import repeat_case
 
@@ -59,12 +65,12 @@ class QuantityOverrideTests(Base):
 		):
 			workflow.generate_draft("DRAFT")
 		self.assertIn(draft.status, ("Ready", "Needs Review"), draft.get("failure_reason"))
-		self.assertEqual(draft.items[0]["dispensing_quantity"], 3)
+		self.assertNotIn("dispensing_quantity", draft.items[0])
 		audit = json.loads(draft.context_json)["proposal_validation"]["repeat_baseline"]
 		self.assertEqual(audit["quantity_overrides"][0]["source_ids"], ["CURRENT"])
 		self.assertTrue(all(not doc.get(table) for table in TABLES.values()))
 
-	def test_approval_rejects_changed_count_then_applies_supported_count(self):
+	def test_approval_ignores_retired_count_and_preserves_supported_unit(self):
 		doc, config, _, draft = fixtures.WorkflowTests.make_review(self)
 		clinical, permitted, value = case()
 		clinical["current"]["notes"]["sr_notes"] = "Repeat last prescription. Send A 3 PCS"
@@ -87,15 +93,14 @@ class QuantityOverrideTests(Base):
 				side_effect=lambda kind, *a, **kw: doc if kind == "Patient Encounter" else draft,
 			),
 		):
-			with self.assertRaisesRegex(ProposalValidationError, "explicit current quantity"):
-				workflow.approve_draft("DRAFT", draft.modified)
-			doc.save.assert_not_called()
-			value["items"][0]["dispensing_quantity"] = 3
 			workflow.approve_draft("DRAFT", draft.modified)
 		self.assertEqual(draft.status, "Approved")
 		applied = [row for table in TABLES.values() for row in doc.get(table, [])]
+		self.assertNotIn(
+			"auto_pex_dispensing_quantity", next(row for row in applied if row["medication"] == "A")
+		)
 		self.assertEqual(
-			next(row for row in applied if row["medication"] == "A")["auto_pex_dispensing_quantity"], 3
+			next(row for row in applied if row["medication"] == "A")["auto_pex_dispensing_uom"], "PCS"
 		)
 
 	def test_current_counts_override_defaults_without_changing_scope(self):
@@ -108,7 +113,7 @@ class QuantityOverrideTests(Base):
 		accepted, issues = prescriptions.validate_for_review(
 			value, permitted, history.source_ids(clinical), 20, clinical
 		)
-		self.assertEqual(accepted, value)
+		self.assertEqual(accepted, without_dispensing_quantity(value))
 		self.assertEqual(issues, [])
 		value["items"].pop()
 		with self.assertRaisesRegex(ProposalValidationError, "missing"):
@@ -142,15 +147,10 @@ class QuantityOverrideTests(Base):
 		clinical["current"]["instruction"] = "Send A 3 PCS"
 		with self.assertRaises(ProposalValidationError) as error:
 			self.validate(clinical, permitted, value)
-		self.assertTrue(
-			any(
-				i["field"] == "dispensing_quantity" and i["expected_value"] == 3
-				for i in error.exception.issues
-			)
-		)
+		self.assertFalse(any(i["field"] == "dispensing_quantity" for i in error.exception.issues))
 		self.assertTrue(any(i["field"] == "source_ids" for i in error.exception.issues))
 		value["items"][0].update(dispensing_quantity=3, source_ids=["LATEST", "CURRENT"])
-		value["items"][1]["dispensing_quantity"] = 3
+		value["items"][1]["dispensing_uom"] = "Nos"
 		with self.assertRaisesRegex(ProposalValidationError, "pack rule"):
 			self.validate(clinical, permitted, value)
 

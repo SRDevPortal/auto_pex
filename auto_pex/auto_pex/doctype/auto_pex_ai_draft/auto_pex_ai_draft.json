@@ -32,7 +32,14 @@
   "model",
   "prompt_version",
   "response_id",
-  "usage_json"
+  "usage_json",
+  "audit_storage_version",
+  "context_snapshot",
+  "catalog_snapshot",
+  "configuration_snapshot",
+  "encounter_snapshot_ref",
+  "response_snapshot",
+  "usage_snapshot"
  ],
  "fields": [
   {
@@ -99,7 +106,9 @@
    "label": "Encounter Snapshot",
    "fieldtype": "Code",
    "options": "JSON",
-   "hidden": 0
+   "hidden": 1,
+   "print_hide": 1,
+   "description": "Legacy storage only. Evidence is retrieved on demand from the private audit snapshot."
   },
   {
    "read_only": 1,
@@ -107,7 +116,9 @@
    "label": "Clinical History Used (raw JSON)",
    "fieldtype": "Code",
    "options": "JSON",
-   "hidden": 0
+   "hidden": 1,
+   "print_hide": 1,
+   "description": "Legacy storage only. Evidence is retrieved on demand from the private audit snapshot."
   },
   {
    "read_only": 1,
@@ -115,14 +126,19 @@
    "label": "Medication Catalog Used",
    "fieldtype": "Code",
    "options": "JSON",
-   "hidden": 0
+   "hidden": 1,
+   "print_hide": 1,
+   "description": "Legacy storage only. Evidence is retrieved on demand from the private audit snapshot."
   },
   {
    "read_only": 1,
    "fieldname": "original_response",
    "label": "Original AI Response",
    "fieldtype": "Code",
-   "options": "JSON"
+   "options": "JSON",
+   "hidden": 1,
+   "print_hide": 1,
+   "description": "Legacy storage only. Evidence is retrieved on demand from the private audit snapshot."
   },
   {
    "read_only": 1,
@@ -206,7 +222,9 @@
    "label": "Token Usage",
    "fieldtype": "Code",
    "options": "JSON",
-   "hidden": 0
+   "hidden": 1,
+   "print_hide": 1,
+   "description": "Legacy storage only. Evidence is retrieved on demand from the private audit snapshot."
   },
   {
    "read_only": 1,
@@ -225,13 +243,77 @@
    "label": "Configuration Used",
    "fieldtype": "Long Text",
    "read_only": 1,
-   "hidden": 0
+   "hidden": 1,
+   "print_hide": 1,
+   "description": "Legacy storage only. Evidence is retrieved on demand from the private audit snapshot."
   },
   {
    "fieldname": "technical_details",
    "label": "Technical details",
    "fieldtype": "Section Break",
    "collapsible": 1
+  },
+  {
+   "fieldname": "audit_storage_version",
+   "label": "Audit Storage Version",
+   "fieldtype": "Int",
+   "read_only": 1,
+   "hidden": 1,
+   "default": "0"
+  },
+  {
+   "fieldname": "context_snapshot",
+   "label": "Context Snapshot",
+   "fieldtype": "Link",
+   "options": "Auto Pex AI Audit Snapshot",
+   "read_only": 1,
+   "hidden": 1,
+   "print_hide": 1
+  },
+  {
+   "fieldname": "catalog_snapshot",
+   "label": "Catalog Snapshot",
+   "fieldtype": "Link",
+   "options": "Auto Pex AI Audit Snapshot",
+   "read_only": 1,
+   "hidden": 1,
+   "print_hide": 1
+  },
+  {
+   "fieldname": "configuration_snapshot",
+   "label": "Configuration Snapshot",
+   "fieldtype": "Link",
+   "options": "Auto Pex AI Audit Snapshot",
+   "read_only": 1,
+   "hidden": 1,
+   "print_hide": 1
+  },
+  {
+   "fieldname": "encounter_snapshot_ref",
+   "label": "Encounter Snapshot Ref",
+   "fieldtype": "Link",
+   "options": "Auto Pex AI Audit Snapshot",
+   "read_only": 1,
+   "hidden": 1,
+   "print_hide": 1
+  },
+  {
+   "fieldname": "response_snapshot",
+   "label": "Response Snapshot",
+   "fieldtype": "Link",
+   "options": "Auto Pex AI Audit Snapshot",
+   "read_only": 1,
+   "hidden": 1,
+   "print_hide": 1
+  },
+  {
+   "fieldname": "usage_snapshot",
+   "label": "Usage Snapshot",
+   "fieldtype": "Link",
+   "options": "Auto Pex AI Audit Snapshot",
+   "read_only": 1,
+   "hidden": 1,
+   "print_hide": 1
   }
  ],
  "sort_field": "modified",

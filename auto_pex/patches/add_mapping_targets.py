@@ -1,5 +1,6 @@
 """Preserve existing mapping names and settings while backfilling typed targets."""
 import frappe
+
 from auto_pex.api.mapping import target_key
 
 

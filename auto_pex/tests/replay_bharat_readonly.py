@@ -16,7 +16,7 @@ import requests
 
 from auto_pex.ai import history, prescriptions
 from auto_pex.ai.repeat import repeat_baseline
-from auto_pex.ai.schema import TABLES, DraftError
+from auto_pex.ai.schema import TABLES, DraftError, without_dispensing_quantity
 from auto_pex.ai.settings_policy import effective_rules
 
 ORIGIN = "https://bhomeo.buopso.net"
@@ -215,20 +215,25 @@ def mock_primary(context, catalog, proposal):
 				{k: v for k, v in issue.items() if k in ("row", "field", "reason")} for issue in findings
 			],
 		}
-	assert (
-		prescriptions.validate_for_review(valid, catalog, history.source_ids(context), 50, context)[0][
-			"items"
-		]
-		== rows
-	)
+	assert prescriptions.validate_for_review(valid, catalog, history.source_ids(context), 50, context)[0][
+		"items"
+	] == without_dispensing_quantity(rows)
 	changed_context = copy.deepcopy(context)
 	row = rows[0]
 	changed_context["current"]["instruction"] = f"Send {row['medication']} - 3 {row['dispensing_uom']}"
 	row["dispensing_quantity"] = 3
 	row["source_ids"].append(context["current"]["id"])
+	# Drops have a fixed one-pack form rule. The retired dispensing count cannot override it.
+	assert any(
+		i["field"] == "current_order" and i.get("expected_value") == 1
+		for i in prescriptions.collect_issues(
+			valid, catalog, history.source_ids(changed_context), 50, changed_context
+		)
+	)
+	changed_context["current"]["instruction"] = f"Send {row['medication']} - 1 {row['dispensing_uom']}"
 	prescriptions.validate_complete(valid, catalog, history.source_ids(changed_context), 50, changed_context)
 	row["dispensing_quantity"] = 2
-	assert any(
+	assert not any(
 		i["field"] == "dispensing_quantity"
 		for i in prescriptions.collect_issues(
 			valid, catalog, history.source_ids(changed_context), 50, changed_context
@@ -245,8 +250,9 @@ def mock_primary(context, catalog, proposal):
 	return {
 		"status": "passed",
 		"baseline_repeat": "accepted",
-		"explicit_count_3_over_default_1": "accepted",
-		"wrong_count_2": "rejected",
+		"explicit_count_3_against_fixed_drop_rule": "rejected",
+		"explicit_count_1_matches_fixed_drop_rule": "accepted",
+		"retired_count_2": "ignored",
 		"wrong_item": "rejected",
 		"counts_are_synthetic": True,
 	}

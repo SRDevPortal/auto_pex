@@ -1,0 +1,30 @@
+{
+ "doctype": "DocType",
+ "name": "Auto Pex AI Payment Mapping",
+ "module": "Auto Pex",
+ "engine": "InnoDB",
+ "istable": 1,
+ "editable_grid": 1,
+ "field_order": [
+  "mapping_type",
+  "value"
+ ],
+ "fields": [
+  {
+   "fieldname": "mapping_type",
+   "label": "Mapping Type",
+   "fieldtype": "Select",
+   "options": "Attachment Field\nChild Table Field\nChild DocType",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "value",
+   "label": "Exact Field Name / Child DocType",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "in_list_view": 1
+  }
+ ],
+ "permissions": []
+}

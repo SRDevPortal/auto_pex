@@ -10,7 +10,14 @@ import frappe
 import requests
 
 from auto_pex.ai import history, provider, workflow
-from auto_pex.ai.schema import DraftError, encounter_snapshot, fingerprint, matches_route, validate_proposal
+from auto_pex.ai.schema import (
+	DraftError,
+	encounter_snapshot,
+	fingerprint,
+	matches_route,
+	validate_proposal,
+	without_dispensing_quantity,
+)
 
 
 def proposal():
@@ -161,7 +168,7 @@ class SchemaTests(Base):
 		self.assertNotEqual(digest, fingerprint(encounter_snapshot(doc)))
 
 	def test_valid_proposal(self):
-		self.assertEqual(validate_proposal(proposal(), {"PREV-1"}), proposal())
+		self.assertEqual(validate_proposal(proposal(), {"PREV-1"}), without_dispensing_quantity(proposal()))
 
 	def test_invalid_medication_rows(self):
 		for field, value in (
@@ -495,7 +502,7 @@ class WorkflowTests(Base):
 		self.assertEqual(doc.sr_encounter_status, "Approved")
 		self.assertEqual(doc.drug_prescription[0]["medication"], "MED-1")
 		self.assertEqual(doc.drug_prescription[0]["strength"], 10)
-		self.assertEqual(doc.drug_prescription[0]["auto_pex_dispensing_quantity"], 42.5)
+		self.assertNotIn("auto_pex_dispensing_quantity", doc.drug_prescription[0])
 		self.assertEqual(doc.drug_prescription[0]["auto_pex_dispensing_uom"], "ml")
 		self.assertEqual(doc.drug_prescription[0]["dosage"], "DOSAGE-1")
 		self.assertEqual(doc.drug_prescription[0]["comment"], "Clinician-edited free text")

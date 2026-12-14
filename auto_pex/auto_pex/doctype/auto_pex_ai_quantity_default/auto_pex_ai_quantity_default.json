@@ -3,13 +3,62 @@
  "name": "Auto Pex AI Quantity Default",
  "module": "Auto Pex",
  "engine": "InnoDB",
- "field_order": ["medication", "drug_code", "period", "dispensing_quantity", "dispensing_uom"],
+ "field_order": [
+  "medication",
+  "drug_code",
+  "period",
+  "dispensing_quantity",
+  "dispensing_uom"
+ ],
  "fields": [
-  {"fieldname": "medication", "label": "Medication", "fieldtype": "Link", "options": "Medication", "reqd": 1, "in_list_view": 1, "columns": 3},
-  {"fieldname": "drug_code", "label": "Linked Item", "fieldtype": "Link", "options": "Item", "reqd": 1, "in_list_view": 1, "columns": 3},
-  {"fieldname": "period", "label": "Duration", "fieldtype": "Link", "options": "Prescription Duration", "reqd": 1, "in_list_view": 1, "columns": 2},
-  {"fieldname": "dispensing_quantity", "label": "Count", "fieldtype": "Float", "reqd": 1, "in_list_view": 1, "columns": 1, "description": "Positive whole number of packs to dispense; separate from dose or frequency."},
-  {"fieldname": "dispensing_uom", "label": "Unit", "fieldtype": "Select", "options": "\nPCS\nNos", "reqd": 1, "in_list_view": 1, "columns": 1}
+  {
+   "fieldname": "medication",
+   "label": "Medication",
+   "fieldtype": "Link",
+   "options": "Medication",
+   "reqd": 1,
+   "in_list_view": 1,
+   "columns": 3
+  },
+  {
+   "fieldname": "drug_code",
+   "label": "Linked Item",
+   "fieldtype": "Link",
+   "options": "Item",
+   "reqd": 1,
+   "in_list_view": 1,
+   "columns": 3
+  },
+  {
+   "fieldname": "period",
+   "label": "Duration",
+   "fieldtype": "Link",
+   "options": "Prescription Duration",
+   "reqd": 1,
+   "in_list_view": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "dispensing_quantity",
+   "label": "Count",
+   "fieldtype": "Float",
+   "reqd": 0,
+   "in_list_view": 0,
+   "columns": 1,
+   "description": "Historical value only; Auto Pex no longer uses Dispensing Quantity.",
+   "hidden": 1,
+   "read_only": 1,
+   "print_hide": 1
+  },
+  {
+   "fieldname": "dispensing_uom",
+   "label": "Unit",
+   "fieldtype": "Link",
+   "options": "UOM",
+   "reqd": 1,
+   "in_list_view": 1,
+   "columns": 1
+  }
  ],
  "sort_field": "modified",
  "sort_order": "DESC",

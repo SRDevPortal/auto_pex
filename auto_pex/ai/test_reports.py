@@ -96,8 +96,9 @@ class ReportTests(ReportBase):
 			with patch.object(frappe, "get_site_path", side_effect=lambda *parts: str(root.joinpath(*parts))):
 				self.assertEqual(reports.read_file(doc), path.read_bytes())
 				doc.check_permission.assert_called_with("read")
-				with patch.object(reports, "MAX_FILE_BYTES", 1), self.assertRaises(DraftError):
-					reports.read_file(doc)
+				path.write_bytes(b"x" * (1024 * 1024 + 1))
+				with self.assertRaisesRegex(DraftError, "exceeds 1 MiB"):
+					reports.read_file(doc, {"report_max_file_mib": 1})
 				doc.get_full_path = lambda: str(root / "outside.pdf")
 				with self.assertRaises(DraftError):
 					reports.read_file(doc)

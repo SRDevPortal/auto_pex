@@ -46,7 +46,14 @@ class SettingsPolicyTests(Base):
 	def test_prompt_limits_apply_to_combined_fields_and_clear_restores_old_prompt(self):
 		config = settings()
 		self.assertEqual(
-			provider.instructions_for(config), provider.SYSTEM_PROMPT + "\n" + config.prescribing_constraints
+			provider.instructions_for(config),
+			provider.SYSTEM_PROMPT
+			+ "\n"
+			+ config.prescribing_constraints
+			+ "\n"
+			+ provider.policy_instructions(config)
+			+ "\n"
+			+ provider.DRAFT_CONTRACT,
 		)
 		config.quantity_instructions = "q" * 110000
 		config.repeat_instructions = "r" * 110000
@@ -69,20 +76,23 @@ class SettingsPolicyTests(Base):
 		config.quantity_defaults[0]["name"] = "storage-only-name"
 		self.assertEqual(with_rule, workflow.config_hash(config))
 		config.quantity_defaults[0]["dispensing_quantity"] = 3
+		self.assertEqual(with_rule, workflow.config_hash(config))
+		config.quantity_defaults[0]["dispensing_uom"] = "Nos"
 		self.assertNotEqual(with_rule, workflow.config_hash(config))
 
-	def test_table_counts_are_enforced_and_current_override_takes_priority(self):
+	def test_table_units_are_enforced_and_current_override_takes_priority(self):
 		config = settings()
 		config.quantity_defaults = [default_row()]
 		clinical, catalog, value = case()
 		catalog["rules"] = effective_rules(config)
+		value["items"][0]["dispensing_uom"] = "Nos"
 		with self.assertRaisesRegex(ProposalValidationError, "pack rule"):
 			prescriptions.validate_complete(value, catalog, {"LATEST", "CURRENT"}, 20, clinical)
-		value["items"][0]["dispensing_quantity"] = 2
+		value["items"][0]["dispensing_uom"] = "PCS"
 		prescriptions.validate_complete(value, catalog, {"LATEST", "CURRENT"}, 20, clinical)
-		config.quantity_defaults[0]["dispensing_quantity"] = 3
+		config.quantity_defaults[0]["dispensing_uom"] = "Nos"
 		catalog["rules"] = effective_rules(config)
-		with self.assertRaisesRegex(ProposalValidationError, "Expected: 3"):
+		with self.assertRaisesRegex(ProposalValidationError, "Expected: Nos"):
 			prescriptions.validate_complete(value, catalog, {"LATEST", "CURRENT"}, 20, clinical)
 		clinical["current"]["instruction"] = "Send A 2 PCS"
 		value["items"][0]["source_ids"].append("CURRENT")
@@ -103,12 +113,6 @@ class SettingsPolicyTests(Base):
 
 	def test_invalid_quantity_units_missing_links_and_blocked_rules_fail(self):
 		for changes in (
-			{"dispensing_quantity": 0},
-			{"dispensing_quantity": -1},
-			{"dispensing_quantity": 1.5},
-			{"dispensing_quantity": True},
-			{"dispensing_quantity": float("nan")},
-			{"dispensing_quantity": 10**400},
 			{"dispensing_uom": "ml"},
 			{"medication": ""},
 			{"drug_code": None},

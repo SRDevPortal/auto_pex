@@ -57,7 +57,7 @@ def _read_interakt(url, max_bytes):
 				length = int(declared) if declared is not None else None
 				if length is not None and (length <= 0 or length > max_bytes):
 					raise DraftError(
-						"Clinical attachment is empty or exceeds 10 MiB. No report was truncated."
+						f"Clinical attachment is empty or exceeds {max_bytes / (1024 * 1024):g} MiB. No report was truncated."
 					)
 				content = bytearray()
 				for chunk in response.iter_content(65536):
@@ -67,7 +67,9 @@ def _read_interakt(url, max_bytes):
 						)
 					content.extend(chunk)
 					if len(content) > max_bytes:
-						raise DraftError("Clinical attachment exceeds 10 MiB. No report was truncated.")
+						raise DraftError(
+							f"Clinical attachment exceeds {max_bytes / (1024 * 1024):g} MiB. No report was truncated."
+						)
 				if not content:
 					raise DraftError("Clinical attachment storage returned an empty file.")
 				if (
@@ -164,12 +166,12 @@ def read_external(url, max_bytes):
 				length = response.get("ContentLength")
 				if length is not None and (length <= 0 or length > max_bytes):
 					raise DraftError(
-						"Clinical attachment is empty or exceeds 10 MiB. No report was truncated."
+						f"Clinical attachment is empty or exceeds {max_bytes / (1024 * 1024):g} MiB. No report was truncated."
 					)
 				content = body.read(max_bytes + 1)
 				if not content or len(content) > max_bytes:
 					raise DraftError(
-						"Clinical attachment is empty or exceeds 10 MiB. No report was truncated."
+						f"Clinical attachment is empty or exceeds {max_bytes / (1024 * 1024):g} MiB. No report was truncated."
 					)
 				if length is not None and len(content) != length:
 					raise DraftError(

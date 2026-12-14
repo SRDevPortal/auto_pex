@@ -6,6 +6,7 @@ import json
 
 import frappe
 
+from auto_pex.ai.operational_policy import limit, policy
 from auto_pex.ai.schema import PROMPT_VERSION, TABLES, DraftError
 from auto_pex.ai.settings_policy import (
 	BASE_PROMPT_FIELDS,
@@ -13,6 +14,8 @@ from auto_pex.ai.settings_policy import (
 	REQUEST_FIELDS,
 	RESPONSE_LIMITS,
 	effective_rules,
+	potency_policy,
+	prescription_policy,
 	quantity_defaults,
 	response_limit,
 )
@@ -20,7 +23,6 @@ from auto_pex.ai.settings_policy import (
 MAX_CATALOG_BYTES = 500_000
 MAX_INSTRUCTION_BYTES = 200_000
 MAX_REQUEST_BYTES = 2_000_000
-MAX_MEDICINES = 150
 COLUMNS = {"code", "medication_id", "name", "formulation", "drug_code"}
 csv.field_size_limit(max(csv.field_size_limit(), MAX_CATALOG_BYTES))
 
@@ -34,7 +36,8 @@ def check_size(value, maximum, label):
 		raise DraftError(f"{label} contains a null character.")
 
 
-def parse_catalog(text):
+def parse_catalog(text, settings=None):
+	maximum = limit(settings, "max_catalog_medications")
 	check_size(text, MAX_CATALOG_BYTES, "Medicine catalog")
 	if not text.strip():
 		return []
@@ -68,8 +71,8 @@ def parse_catalog(text):
 			if code:
 				codes.add(code)
 			rows.append(row)
-			if len(rows) > MAX_MEDICINES:
-				raise DraftError(f"The medication catalog exceeds {MAX_MEDICINES} medications.")
+			if len(rows) > maximum:
+				raise DraftError(f"The medication catalog exceeds {maximum} medications.")
 		if not rows:
 			raise DraftError("Catalog CSV contains a header but no medicines.")
 		ids = {row["medication_id"].casefold(): row["medication_id"] for row in rows}
@@ -109,6 +112,10 @@ def validate_mapping(row):
 
 
 def validate_settings_content(settings, *, require_content=False):
+	policy(settings)
+	maximum = limit(settings, "max_catalog_medications")
+	prescription_policy(settings)
+	potency_policy(settings)
 	instructions = settings.get("prescribing_constraints") or ""
 	check_size(instructions, MAX_INSTRUCTION_BYTES, "Prescription instructions")
 	parts = [instructions]
@@ -119,13 +126,13 @@ def validate_settings_content(settings, *, require_content=False):
 	check_size("\n".join(parts), MAX_INSTRUCTION_BYTES, "Combined prescription instructions")
 	for field in RESPONSE_LIMITS:
 		response_limit(settings, field)
-	rows = parse_catalog(settings.get("medicine_catalog") or "")
+	rows = parse_catalog(settings.get("medicine_catalog") or "", settings)
 	if require_content and (not rows or not instructions.strip()):
 		raise DraftError(
 			"Populate the medicine catalog and prescription instructions before generating AI drafts."
 		)
-	if len({row["medication_id"] for row in rows} | additional_ids(settings)) > MAX_MEDICINES:
-		raise DraftError(f"The combined medication catalog exceeds {MAX_MEDICINES} medications.")
+	if len({row["medication_id"] for row in rows} | additional_ids(settings)) > maximum:
+		raise DraftError(f"The combined medication catalog exceeds {maximum} medications.")
 	return rows
 
 
@@ -138,7 +145,8 @@ def audit_configuration(settings, instructions):
 		{
 			"model": settings.model,
 			"prompt_version": PROMPT_VERSION,
-			"catalog_limit": MAX_MEDICINES,
+			"catalog_limit": limit(settings, "max_catalog_medications"),
+			"operational_policy": policy(settings),
 			"max_medications": settings.get("max_medications"),
 			"history_source": settings.get("history_source"),
 			"prescribing_constraints": settings.get("prescribing_constraints") or "",
@@ -155,6 +163,8 @@ def audit_configuration(settings, instructions):
 				field: response_limit(settings, field) for field in RESPONSE_LIMITS
 			},
 			"quantity_defaults": quantity_defaults(settings),
+			"prescription_policy": prescription_policy(settings),
+			"repeat_potency_policy": potency_policy(settings),
 			"effective_medication_rules": effective_rules(settings),
 			"history_days": settings.get("history_days"),
 			"history_limit": settings.get("history_limit"),

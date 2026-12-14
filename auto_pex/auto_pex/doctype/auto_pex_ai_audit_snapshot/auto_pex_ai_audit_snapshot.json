@@ -1,0 +1,56 @@
+{
+ "doctype": "DocType",
+ "name": "Auto Pex AI Audit Snapshot",
+ "module": "Auto Pex",
+ "engine": "InnoDB",
+ "autoname": "hash",
+ "field_order": [
+  "kind",
+  "scope",
+  "sha256",
+  "raw_bytes",
+  "stored_bytes",
+  "payload"
+ ],
+ "fields": [
+  {
+   "fieldname": "kind",
+   "label": "Kind",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "scope",
+   "label": "Scope",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sha256",
+   "label": "Sha256",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "raw_bytes",
+   "label": "Raw Bytes",
+   "fieldtype": "Int",
+   "read_only": 1
+  },
+  {
+   "fieldname": "stored_bytes",
+   "label": "Stored Bytes",
+   "fieldtype": "Int",
+   "read_only": 1
+  },
+  {
+   "fieldname": "payload",
+   "label": "Payload",
+   "fieldtype": "Long Text",
+   "read_only": 1,
+   "hidden": 1
+  }
+ ],
+ "permissions": [],
+ "track_changes": 0
+}

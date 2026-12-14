@@ -1,11 +1,11 @@
 # Copyright (c) 2026, SRIAAS and contributors
 # For license information, please see license.txt
 
-from auto_pex.api.mapping import target_key, validate_target
-
 import frappe
 from frappe import _
 from frappe.model.document import Document
+
+from auto_pex.api.mapping import target_key, validate_target
 
 
 class AutoPexItemMapping(Document):

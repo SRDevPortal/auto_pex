@@ -7,8 +7,8 @@ from unittest.mock import Mock, patch
 
 from auto_pex.api import mapping
 from auto_pex.api.test_encounter_hooks import Encounter
-from auto_pex.patches import add_mapping_targets
 from auto_pex.auto_pex.doctype.auto_pex_item_mapping import auto_pex_item_mapping as controller
+from auto_pex.patches import add_mapping_targets
 
 
 class MappingValidationTests(TestCase):

@@ -13,18 +13,17 @@ from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
 from auto_pex.ai import storage
+from auto_pex.ai.operational_policy import DEFAULT_PAYMENT_MAPPINGS, LIMITS, limit, payment_mappings
 from auto_pex.ai.schema import TEXT, TEXT_LIST, DraftError, object_schema
 
 READER_VERSION = "encounter-reports-v3-external-storage-purpose"
 PURPOSE_FIELD = "auto_pex_attachment_purpose"
-PAYMENT_PROOF_FIELDS = frozenset({"mmp_payment_proof", "sr_payment_proof", "sr_pe_payment_proof"})
-PAYMENT_TABLES = frozenset({"enc_multi_payments"})
-PAYMENT_DOCTYPES = frozenset({"SR Multi Mode Payment", "SR Patient Payment View"})
-MAX_FILES = 20
-MAX_FILE_BYTES = 10 * 1024 * 1024
-MAX_TOTAL_BYTES = 40 * 1024 * 1024
-MAX_PAGES = 20
-MAX_TOTAL_PAGES = 100
+# Compatibility aliases describe installation defaults; runtime reads use settings.
+PAYMENT_PROOF_FIELDS = frozenset(
+	row["value"] for row in DEFAULT_PAYMENT_MAPPINGS if row["mapping_type"] == "Attachment Field"
+)
+MAX_FILES = LIMITS["report_max_files"][0]
+MAX_FILE_BYTES = LIMITS["report_max_file_mib"][0] * 1024 * 1024
 MAX_TEXT_BYTES = 120_000
 EXTRACTION_PROMPT = """Transcribe the clinical content of every page of this attached report.
 This is extraction only: do not diagnose, prescribe, recommend treatment or infer missing findings.
@@ -53,22 +52,27 @@ EXTRACTION_SCHEMA = object_schema(
 )
 
 
-def _attachment_refs(doc, *, payment_proofs=False):
+def _payment_sets(settings=None):
+	rows = payment_mappings(settings)
+	return tuple(
+		{row["value"] for row in rows if row["mapping_type"] == kind}
+		for kind in ("Attachment Field", "Child Table Field", "Child DocType")
+	)
+
+
+def _attachment_refs(doc, *, payment_proofs=False, settings=None):
 	"""Only inspect fields visible to this user, including report child tables."""
+	proof_fields, tables, doctypes = _payment_sets(settings)
 	refs = []
 	for field in doc.meta.fields:
-		payment = field.fieldname in PAYMENT_PROOF_FIELDS or field.fieldname in PAYMENT_TABLES
+		payment = field.fieldname in proof_fields or field.fieldname in tables
 		if field.fieldtype in ("Attach", "Attach Image") and doc.get(field.fieldname):
 			if payment == payment_proofs:
 				refs.append({"url": doc.get(field.fieldname), "field": field.fieldname, "row": ""})
 		elif field.fieldtype == "Table":
 			for row in doc.get(field.fieldname) or []:
 				for child_field in row.meta.fields:
-					is_payment = (
-						payment
-						or row.doctype in PAYMENT_DOCTYPES
-						or child_field.fieldname in PAYMENT_PROOF_FIELDS
-					)
+					is_payment = payment or row.doctype in doctypes or child_field.fieldname in proof_fields
 					if is_payment != payment_proofs:
 						continue
 					if child_field.fieldtype in ("Attach", "Attach Image") and row.get(child_field.fieldname):
@@ -110,13 +114,14 @@ def report_source(references, file_ids=()):
 		raise exc
 
 
-def read_file(doc):
+def read_file(doc, settings=None):
+	maximum = limit(settings, "report_max_file_mib") * 1024 * 1024
 	doc.check_permission("read")
 	url = doc.file_url or ""
 	if doc.get("is_folder"):
 		raise DraftError("A clinical attachment is a folder, not a report file.")
 	if not url.startswith(("/files/", "/private/files/")):
-		return storage.read_external(url, MAX_FILE_BYTES)
+		return storage.read_external(url, maximum)
 	try:
 		path = Path(doc.get_full_path()).resolve()
 		roots = [
@@ -126,26 +131,29 @@ def read_file(doc):
 		if not any(path.is_relative_to(root) for root in roots):
 			raise DraftError("An encounter report points outside the site's attachment storage.")
 		with path.open("rb") as stream:
-			content = stream.read(MAX_FILE_BYTES + 1)
+			content = stream.read(maximum + 1)
 	except OSError:
 		raise DraftError(
 			"An encounter report cannot be read from storage. Re-upload it before generating a prescription."
 		) from None
-	if not content or len(content) > MAX_FILE_BYTES:
-		raise DraftError("An encounter report is empty or exceeds 10 MiB. No report was truncated.")
+	if not content or len(content) > maximum:
+		raise DraftError(
+			f"An encounter report is empty or exceeds {maximum // (1024 * 1024)} MiB. No report was truncated."
+		)
 	return content
 
 
-def inspect_file(content):
+def inspect_file(content, settings=None):
+	maximum = limit(settings, "report_max_pages")
 	try:
 		if content.startswith(b"%PDF-"):
 			reader = PdfReader(io.BytesIO(content), strict=True)
 			if reader.is_encrypted:
 				raise DraftError("A report PDF is password-protected. Upload an unlocked copy.")
 			count = len(reader.pages)
-			if not 1 <= count <= MAX_PAGES:
+			if not 1 <= count <= maximum:
 				raise DraftError(
-					"A report PDF must contain 1 to 20 pages. Split larger reports; no pages were truncated."
+					f"A report PDF must contain 1 to {maximum} pages. Split larger reports; no pages were truncated."
 				)
 			return "application/pdf", count
 		with Image.open(io.BytesIO(content)) as picture:
@@ -172,7 +180,11 @@ def _record_payment_exclusion(context, row, encounter, source):
 			context["excluded_attachments"].append(entry)
 
 
-def manifest(encounter, context, local_history=True):
+def manifest(encounter, context, local_history=True, settings=None):
+	max_files = limit(settings, "report_max_files")
+	max_bytes = limit(settings, "report_max_total_mib") * 1024 * 1024
+	max_pages = limit(settings, "report_max_total_pages")
+	proof_fields, tables, _ = _payment_sets(settings)
 	names = [encounter.name]
 	if local_history:
 		names.extend(source["id"] for source in context["previous"])
@@ -186,8 +198,8 @@ def manifest(encounter, context, local_history=True):
 		if doc.patient != encounter.patient:
 			raise DraftError("An attachment source belongs to a different patient.")
 		doc.apply_fieldlevel_read_permissions()
-		refs = _attachment_refs(doc)
-		for ref in _attachment_refs(doc, payment_proofs=True):
+		refs = _attachment_refs(doc, settings=settings)
+		for ref in _attachment_refs(doc, payment_proofs=True, settings=settings):
 			payment_urls.update(storage.source_aliases(ref["url"]))
 		sources.append((name, refs))
 	clinical_urls = {url for _, refs in sources for ref in refs for url in storage.source_aliases(ref["url"])}
@@ -213,7 +225,7 @@ def manifest(encounter, context, local_history=True):
 				purpose != "Clinical Report"
 				and row.get("file_url") not in clinical_urls
 				and (
-					row.get("attached_to_field") in PAYMENT_PROOF_FIELDS | PAYMENT_TABLES
+					row.get("attached_to_field") in proof_fields | tables
 					or row.get("file_url") in payment_urls
 				)
 			):
@@ -229,9 +241,9 @@ def manifest(encounter, context, local_history=True):
 				"File",
 				filters={"file_url": ["in", aliases] if len(aliases) > 1 else ref["url"], "is_folder": 0},
 				fields=linked_fields,
-				limit_page_length=MAX_FILES + 1,
+				limit_page_length=max_files + 1,
 			)
-			if len(matches) > MAX_FILES:
+			if len(matches) > max_files:
 				with report_source([{"encounter": name, **ref}]):
 					raise DraftError(
 						"Too many File records refer to the same report. Reattach a unique report file."
@@ -278,22 +290,22 @@ def manifest(encounter, context, local_history=True):
 			)
 	for name in excluded:
 		files.pop(name, None)
-	if len(files) > MAX_FILES:
+	if len(files) > max_files:
 		raise DraftError(
-			"Encounter history contains more than 20 attached reports. Reduce the history range; no reports were skipped."
+			f"Encounter history contains more than {max_files} attached reports. Reduce the history range; no reports were skipped."
 		)
 	result, total_bytes, total_pages = [], 0, 0
 	for name, references in sorted(files.items()):
 		with report_source(references, [name]):
 			doc = frappe.get_doc("File", name)
 			check_source(doc, references)
-			content = read_file(doc)
-			mime, pages = inspect_file(content)
+			content = read_file(doc, settings)
+			mime, pages = inspect_file(content, settings)
 		total_bytes += len(content)
 		total_pages += pages
-		if total_bytes > MAX_TOTAL_BYTES or total_pages > MAX_TOTAL_PAGES:
+		if total_bytes > max_bytes or total_pages > max_pages:
 			raise DraftError(
-				"Attached reports exceed 40 MiB or 100 pages in total. Reduce the history range; no reports were truncated."
+				f"Attached reports exceed {max_bytes // (1024 * 1024)} MiB or {max_pages} pages in total. Reduce the history range; no reports were truncated."
 			)
 		result.append(
 			{
@@ -334,7 +346,7 @@ def extract(context, settings, persist):
 		with report_source(source["references"], [source["file_id"]]):
 			doc = frappe.get_doc("File", source["file_id"])
 			check_source(doc, source["references"])
-			content = read_file(doc)
+			content = read_file(doc, settings)
 			if hashlib.sha256(content).hexdigest() != source["sha256"]:
 				raise DraftError("An attached report changed before it could be read. Regenerate the draft.")
 			result, response_id, usage = provider.extract_report(source, content, settings)

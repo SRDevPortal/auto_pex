@@ -6,9 +6,13 @@ from html import unescape
 from frappe.utils import getdate, strip_html
 
 from auto_pex.ai.quantity_overrides import explicit_quantities, instruction_text
-from auto_pex.ai.schema import MAX_PACK_COUNT, proposal_issue
+from auto_pex.ai.schema import proposal_issue
 
 REPEAT = re.compile(r"\brepeat\s+(?:the\s+)?last\s+(?:follow[\s-]*up|prescription)\b", re.I)
+REPEAT_DONE = re.compile(r"\brepeat\s+done\b", re.I)
+REFERENCE = re.compile(
+	r"\brepeat\s+(?:prescription|from|encounter)\s+(HLC-ENC-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)\b", re.I
+)
 CHANGES = re.compile(
 	r"\b(add|remove|omit|stop|change|replace|replacement|except|exclude|only|top\s*up|resend)\b"
 	r"|\b(?:do\s+not|don['\u2019]t)\s+send\b",
@@ -17,16 +21,15 @@ CHANGES = re.compile(
 ENCOUNTER_ID = re.compile(r"\bHLC-ENC-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*\b")
 
 
-def validate_pack_rules(rules):
-	"""Called when settings are saved; defaults are explicit Item/period/count tuples."""
+def validate_pack_rules(rules, allowed_units=None):
+	"""Validate Item/period/unit defaults; ignore the retired count in legacy settings."""
 	if not isinstance(rules, list):
 		raise ValueError
 	seen = set()
 	for rule in rules:
-		if not isinstance(rule, dict) or set(rule) != {
+		if not isinstance(rule, dict) or set(rule) - {"dispensing_quantity"} != {
 			"drug_code",
 			"period",
-			"dispensing_quantity",
 			"dispensing_uom",
 		}:
 			raise ValueError
@@ -35,12 +38,9 @@ def validate_pack_rules(rules):
 			for key in ("drug_code", "period", "dispensing_uom")
 		):
 			raise ValueError
-		quantity = rule["dispensing_quantity"]
-		if (
-			type(quantity) is not int
-			or not 0 < quantity <= MAX_PACK_COUNT
-			or rule["dispensing_uom"] not in ("PCS", "Nos")
-		):
+		if rule["dispensing_uom"].casefold() not in {
+			unit.casefold() for unit in (allowed_units if allowed_units is not None else ("PCS", "Nos"))
+		}:
 			raise ValueError
 		key = rule["drug_code"], rule["period"]
 		if key in seen:
@@ -56,14 +56,18 @@ def normalized_directions(value):
 	return " ".join(unescape(strip_html(str(value or ""))).split()).casefold()
 
 
-def repeat_baseline(context):
+def repeat_baseline(context, catalog=None):
 	"""Never choose by list order, modified time, or the model's preferred medicines."""
 	notes = context.get("current", {}).get("notes", {})
 	order_texts = [
 		instruction_text(notes.get("sr_notes")),
 		instruction_text(context.get("current", {}).get("instruction")),
 	]
-	repeat_requests = [(text, REPEAT.search(text)) for text in order_texts if REPEAT.search(text)]
+	repeat_requests = [
+		(text, match)
+		for text in order_texts
+		if (match := REPEAT.search(text) or REPEAT_DONE.search(text) or REFERENCE.search(text))
+	]
 	if not repeat_requests:
 		return {"mode": "other", "source_id": None, "issues": []}
 	result = {"mode": "unchanged_repeat", "source_id": None, "issues": []}
@@ -95,13 +99,41 @@ def repeat_baseline(context):
 		)
 		return result
 	sources = [s for s in context.get("previous", []) if s.get("docstatus") == 1 and s.get("prescriptions")]
+	selected = {match[1] for text in order_texts for match in REFERENCE.finditer(text)}
+	if selected:
+		matches = [s for s in sources if s["id"] in selected]
+		if len(selected) != 1 or len(matches) != 1:
+			result["issues"].append(
+				proposal_issue(
+					None,
+					"repeat_baseline",
+					"choose exactly one submitted prescription from the supplied patient history; the requested reference is unavailable, unsubmitted or conflicting",
+				)
+			)
+			return result
+		baseline = matches[0]
+	elif any(REPEAT_DONE.search(text) for text in order_texts) and not any(
+		REPEAT.search(text) for text in order_texts
+	):
+		result["mode"] = "unresolved_repeat"
+		result["issues"].append(
+			proposal_issue(
+				None,
+				"repeat_baseline",
+				"REPEAT DONE does not identify the intended prescription. Choose a submitted reference, enter 'Repeat prescription <encounter ID>' in the current encounter instructions, then regenerate.",
+				allowed_values=[
+					s["id"] for s in sorted(sources, key=lambda s: getdate(s["date"]), reverse=True)
+				],
+			)
+		)
+		return result
 	if not sources:
 		result["issues"].append(
 			proposal_issue(None, "repeat_baseline", "no submitted prior prescription is available")
 		)
 		return result
 	latest_date = max(getdate(s["date"]) for s in sources)
-	latest = [s for s in sources if getdate(s["date"]) == latest_date]
+	latest = [baseline] if selected else [s for s in sources if getdate(s["date"]) == latest_date]
 	if len(latest) != 1:
 		result["issues"].append(
 			proposal_issue(
@@ -111,7 +143,7 @@ def repeat_baseline(context):
 			)
 		)
 		return result
-	if any(
+	if not selected and any(
 		s.get("docstatus") == 0 and s.get("prescriptions") and getdate(s["date"]) >= latest_date
 		for s in context.get("previous", [])
 	):
@@ -151,21 +183,39 @@ def repeat_baseline(context):
 				)
 			)
 	if not result["issues"]:
-		result["quantity_overrides"], quantity_issues = explicit_quantities(context, baseline)
+		result["quantity_overrides"], quantity_issues = explicit_quantities(context, baseline, catalog)
 		result["issues"].extend(quantity_issues)
 		if result["quantity_overrides"] and not quantity_issues:
 			result["mode"] = "repeat_with_quantity_overrides"
 	return result
 
 
-def evidence_issues(proposal, context, source_ids):
+def evidence_issues(proposal, context, source_ids, catalog=None):
 	"""Check medicine membership and cited prescription contents, not just ID existence."""
-	baseline = repeat_baseline(context)
-	issues = list(baseline["issues"])
+	from auto_pex.ai.form_policy import current_order, medicine_form, pack_defaults
+	from auto_pex.ai.potency import repeat_resolution, resolved_key
+
+	order = current_order(context, catalog or {})
+	resolution = repeat_resolution(context, catalog or {})
+	baseline = (
+		repeat_baseline(context, catalog) if not order["exclusive"] else {"source_id": None, "issues": []}
+	)
+	issues = [*baseline["issues"], *resolution["issues"]]
 	rows = proposal.get("items")
 	if not isinstance(rows, list):
 		return issues
 	rows = [(index, row) for index, row in enumerate(rows, 1) if isinstance(row, dict)]
+	if proposal.get("outcome") == "draft":
+		for name in resolution["expected_medications"]:
+			if not any(row.get("medication") == name for _, row in rows):
+				issues.append(
+					proposal_issue(
+						None,
+						"potency",
+						"repeat must use the currently resolved allowed medication",
+						medication=name,
+					)
+				)
 	previous = {s["id"]: s for s in context.get("previous", [])}
 	overrides = (
 		{medicine_key(row): row for row in baseline.get("quantity_overrides", [])}
@@ -174,7 +224,7 @@ def evidence_issues(proposal, context, source_ids):
 	)
 	if baseline["source_id"] and not baseline["issues"] and proposal.get("outcome") == "draft":
 		baseline_rows = previous[baseline["source_id"]]["prescriptions"]
-		expected = {medicine_key(row) for row in baseline["medicines"]}
+		expected = {resolved_key(row, baseline["source_id"], resolution) for row in baseline["medicines"]}
 		actual = {
 			medicine_key(row)
 			for _, row in rows
@@ -212,9 +262,20 @@ def evidence_issues(proposal, context, source_ids):
 						source_id=baseline["source_id"],
 					)
 				)
-			old = next((old for old in baseline_rows if medicine_key(old) == medicine_key(row)), None)
+			old = next(
+				(
+					old
+					for old in baseline_rows
+					if resolved_key(old, baseline["source_id"], resolution) == medicine_key(row)
+				),
+				None,
+			)
 			if old:
 				for field in ("dosage", "dosage_form"):
+					if field == "dosage" and medicine_form(row, catalog or {}) in pack_defaults(
+						catalog or {}
+					):
+						continue
 					if old.get(field) and row.get(field) != old[field]:
 						issues.append(
 							proposal_issue(
@@ -261,7 +322,8 @@ def evidence_issues(proposal, context, source_ids):
 					and ref in previous
 					and not (override and ref in override["source_ids"])
 					and not any(
-						medicine_key(old) == medicine_key(row) for old in previous[ref]["prescriptions"]
+						resolved_key(old, ref, resolution) == medicine_key(row)
+						for old in previous[ref]["prescriptions"]
 					)
 				):
 					issues.append(
@@ -288,7 +350,8 @@ def evidence_issues(proposal, context, source_ids):
 					ref in previous
 					and not (override and ref in override["source_ids"])
 					and not any(
-						medicine_key(old) == medicine_key(row) for old in previous[ref]["prescriptions"]
+						resolved_key(old, ref, resolution) == medicine_key(row)
+						for old in previous[ref]["prescriptions"]
 					)
 				):
 					issues.append(
@@ -303,8 +366,10 @@ def evidence_issues(proposal, context, source_ids):
 
 
 def pack_issues(proposal, catalog, context):
-	"""Exact configured monthly-repeat counts only; never derive counts from pack volume."""
-	baseline = repeat_baseline(context)
+	"""Retain configured repeat unit checks independently of the retired count."""
+	from auto_pex.ai.form_policy import form_rules, medicine_form
+
+	baseline = repeat_baseline(context, catalog)
 	if not baseline["source_id"] or baseline["issues"]:
 		return []
 	issues = []
@@ -312,9 +377,13 @@ def pack_issues(proposal, catalog, context):
 	for index, row in enumerate(proposal.get("items", []), 1):
 		if not isinstance(row, dict) or not isinstance(row.get("medication"), str):
 			continue
+		if medicine_form(row, catalog) in form_rules(catalog):
+			continue  # Planned packs are validated independently of optional dispensing fields.
+		if not row.get("dispensing_uom"):
+			continue
 		override = overrides.get(medicine_key(row)) if isinstance(row.get("medication_class"), str) else None
 		if override:
-			for field in ("dispensing_quantity", "dispensing_uom"):
+			for field in ("dispensing_uom",):
 				if row.get(field) != override[field]:
 					issues.append(
 						proposal_issue(
@@ -329,7 +398,9 @@ def pack_issues(proposal, catalog, context):
 		rules = catalog.get("rules", {}).get(row["medication"], {}).get("repeat_dispensing", [])
 		for rule in rules:
 			if row.get("drug_code") == rule["drug_code"] and row.get("period") == rule["period"]:
-				for field in ("dispensing_quantity", "dispensing_uom"):
+				for field in ("dispensing_uom",):
+					if field == "dispensing_uom" and not row.get(field):
+						continue
 					if row.get(field) != rule[field]:
 						issues.append(
 							proposal_issue(

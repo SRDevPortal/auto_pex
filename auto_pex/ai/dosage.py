@@ -3,6 +3,7 @@
 import math
 import re
 
+from auto_pex.ai.form_policy import medicine_form, pack_defaults
 from auto_pex.ai.schema import proposal_issue
 
 FREQUENCIES = (
@@ -21,6 +22,17 @@ def dosage_issues(proposal, catalog):
 		if not isinstance(row, dict) or not isinstance(row.get("instruction"), str):
 			continue
 		frequencies = {count for count, pattern in FREQUENCIES if pattern.search(row["instruction"])}
+		if medicine_form(row, catalog) in pack_defaults(catalog):
+			# UNIT is a pack count for these forms, never administration frequency.
+			if len(frequencies) > 1:
+				issues.append(
+					proposal_issue(
+						index,
+						"instruction",
+						"written administration frequencies conflict; clarify the directions",
+					)
+				)
+			continue
 		if not frequencies:
 			continue
 		dosage = row.get("dosage")

@@ -3,7 +3,6 @@
 import hashlib
 import re
 
-FORMAT_NAME = "Bharat Patient Encounter"
 COMMENT_PREFIX = "((row.comment or '') | trim) or "
 OUTPUT = '<span style="white-space: pre-line; overflow-wrap: anywhere;">{{ instr_txt | forceescape }}</span>'
 ASSIGNMENT = re.compile(
@@ -54,7 +53,10 @@ def update_bharat_print_format(dry_run=True):
 
 	if type(dry_run) is not bool:
 		raise ValueError("dry_run must be a Boolean.")
-	doc = frappe.get_doc("Print Format", FORMAT_NAME)
+	from auto_pex.ai.operational_policy import policy
+
+	settings = frappe.get_single("Auto Pex AI Settings")
+	doc = frappe.get_doc("Print Format", policy(settings)["prescription_print_format"])
 	doc.check_permission("write")
 	if doc.doc_type != "Patient Encounter" or not doc.custom_format or doc.standard == "Yes":
 		raise ValueError("Expected a custom, non-standard Patient Encounter print format.")
@@ -74,7 +76,7 @@ def update_bharat_print_format(dry_run=True):
 			}
 		).insert(ignore_permissions=True)
 	return {
-		"print_format": FORMAT_NAME,
+		"print_format": doc.name,
 		"dry_run": dry_run,
 		"changed": changed,
 		"before_sha256": hashlib.sha256(before.encode()).hexdigest(),

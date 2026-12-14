@@ -25,8 +25,7 @@ Logic:
 
 import frappe
 
-from auto_pex.api.mapping import resolve_mapping, validate_template_contents, record_result
-
+from auto_pex.api.mapping import record_result, resolve_mapping, validate_template_contents
 
 # ── field names ──────────────────────────────────────────────────────────────
 # Draft-invoice child table on Patient Encounter

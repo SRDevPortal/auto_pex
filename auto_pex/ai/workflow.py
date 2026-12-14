@@ -7,7 +7,8 @@ from html import unescape
 import frappe
 from frappe.utils import add_to_date, now_datetime, strip_html
 
-from auto_pex.ai import history, investigations, prescriptions, provider, reports
+from auto_pex.ai import audit_storage, history, investigations, prescriptions, provider, reports
+from auto_pex.ai.operational_policy import LIMITS, limit, policy, route
 from auto_pex.ai.pasted_catalog import audit_configuration, validate_settings_content
 from auto_pex.ai.repeat import repeat_baseline
 from auto_pex.ai.schema import (
@@ -26,7 +27,7 @@ SETTINGS = "Auto Pex AI Settings"
 ROLE = "Auto Pex AI Reviewer"
 EDITABLE = {"instruction", "items", "review_notes", "concerns_resolved"}
 # Up to 20 report reads, one draft and three history requests, each with bounded retries.
-GENERATION_TIMEOUT = 3 * 60 * 60
+GENERATION_TIMEOUT = LIMITS["generation_timeout_seconds"][0]
 
 
 @contextmanager
@@ -45,11 +46,28 @@ def get_settings():
 	return frappe.get_single(SETTINGS)
 
 
+@frappe.whitelist(methods=["GET"])
+def encounter_actions(encounter):
+	"""Return button visibility without exposing settings or credentials."""
+	check_reviewer()
+	doc = frappe.get_doc("Patient Encounter", encounter)
+	doc.check_permission("read")
+	settings = get_settings()
+	return {
+		"generate": bool(
+			settings and settings.enabled and doc.docstatus == 0 and matches_route(doc, settings)
+		),
+		"view": bool(frappe.db.exists(DRAFT, {"encounter": doc.name})),
+	}
+
+
 def config_hash(settings):
 	from auto_pex.ai.settings_policy import (
 		BASE_PROMPT_FIELDS,
 		PROMPT_FIELDS,
 		REQUEST_FIELDS,
+		potency_policy,
+		prescription_policy,
 		quantity_defaults,
 	)
 
@@ -80,6 +98,9 @@ def config_hash(settings):
 				)
 			},
 			"quantity_defaults": quantity_defaults(settings),
+			"prescription_policy": prescription_policy(settings),
+			"repeat_potency_policy": potency_policy(settings),
+			"operational_policy": policy(settings),
 		}
 	)
 
@@ -105,8 +126,11 @@ def assert_eligible(doc, settings, expected_status=None):
 		raise DraftError("AI follow-up generation is disabled.")
 	if doc.get("submit_orders_on_save"):
 		raise DraftError("Turn off Submit Orders on Save before using the AI draft workflow.")
-	if doc.docstatus != 0 or not matches_route(doc):
-		raise DraftError("A draft Online / Order / Repeat encounter is required.")
+	if doc.docstatus != 0 or not matches_route(doc, settings):
+		raise DraftError(
+			"A draft encounter matching the configured AI route is required: "
+			+ " / ".join(route(settings).values())
+		)
 	if not any(unescape(strip_html(str(doc.get(field) or ""))).strip() for field in NOTE_FIELDS):
 		raise DraftError("Current clinical notes are required before AI generation.")
 	if doc.get("sr_encounter_status") != (expected_status or settings.eligible_status):
@@ -122,14 +146,14 @@ def protects_prescription(doc):
 	):
 		return True
 	settings = get_settings()
-	return bool(settings and settings.enabled and matches_route(doc))
+	return bool(settings and settings.enabled and matches_route(doc, settings))
 
 
 def on_encounter_update(doc, method=None):
 	if frappe.flags.auto_pex_service_write:
 		return
 	settings = get_settings()
-	if not settings or not settings.enabled or not matches_route(doc):
+	if not settings or not settings.enabled or not matches_route(doc, settings):
 		return
 	# Mark pending results stale immediately; remote changes are additionally checked before approval.
 	pending = frappe.get_all(
@@ -241,7 +265,7 @@ def request_draft(encounter, regenerate=0):
 		"auto_pex.ai.workflow.generate_draft",
 		draft_name=draft.name,
 		queue="long",
-		timeout=GENERATION_TIMEOUT,
+		timeout=limit(settings, "generation_timeout_seconds"),
 		enqueue_after_commit=True,
 		job_id="auto-pex-" + draft.name,
 		deduplicate=True,
@@ -272,7 +296,9 @@ def generate_draft(draft_name):
 		frappe.set_user(initial.requested_by)
 		check_reviewer()
 		with frappe.cache.lock(
-			"auto-pex-generation:" + draft_name, timeout=GENERATION_TIMEOUT + 120, blocking_timeout=1
+			"auto-pex-generation:" + draft_name,
+			timeout=limit(get_settings(), "generation_timeout_seconds") + 120,
+			blocking_timeout=1,
 		):
 			draft = frappe.get_doc(DRAFT, draft_name)
 			if draft.status != "Queued":
@@ -335,12 +361,12 @@ def generate_draft(draft_name):
 			_persist(draft)
 			frappe.db.commit()
 			stage = "proposal_validation"
-			proposal, adjustments = prescriptions.prepare_proposal(proposal, catalog)
+			proposal, adjustments = prescriptions.prepare_proposal(proposal, catalog, context)
 			validation = {
 				"proposal": proposal,
 				"adjustments": adjustments,
 				"issues": [],
-				"repeat_baseline": repeat_baseline(context),
+				"repeat_baseline": repeat_baseline(context, catalog),
 			}
 			context["proposal_validation"] = validation
 			draft.context_json = json.dumps(context, default=str)
@@ -408,7 +434,7 @@ def generate_draft(draft_name):
 			draft.status = "Failed"
 			if configuration is not None:
 				draft.configuration_json = configuration
-			failed_context = json.loads(draft.get("context_json") or "{}")
+			failed_context = audit_storage.read_json(draft, "context_json")
 			failed_context["failure"] = {
 				"stage": stage,
 				"encounter": draft.encounter,
@@ -435,9 +461,9 @@ def generate_draft(draft_name):
 
 
 def proposal_from_draft(draft):
-	original = json.loads(draft.original_response or "{}")
+	original = audit_storage.read_json(draft, "original_response")
 	# A rejected supply proposal keeps its raw response for audit but cannot be approved.
-	validation = json.loads(draft.get("context_json") or "{}").get("proposal_validation", {})
+	validation = audit_storage.read_json(draft, "context_json").get("proposal_validation", {})
 	try:
 		items = [
 			{
@@ -456,7 +482,6 @@ def proposal_from_draft(draft):
 			}
 			| {
 				"source_ids": json.loads(row.source_ids or "[]"),
-				"dispensing_quantity": row.get("dispensing_quantity"),
 			}
 			for row in draft.items
 		]
@@ -466,7 +491,7 @@ def proposal_from_draft(draft):
 		"outcome": validation.get("outcome", original.get("outcome")),
 		"summary": draft.summary or "",
 		"instruction": draft.instruction or "",
-		"warnings": original.get("warnings", []),
+		"warnings": validation.get("proposal", {}).get("warnings", original.get("warnings", [])),
 		"missing_information": validation.get("missing_information", original.get("missing_information", [])),
 		"items": items,
 	}
@@ -529,7 +554,9 @@ def approve_draft(name, modified):
 		changed = draft.context_hash != context_hash(context, catalog)
 	if settings.history_source != "Local read-only API" and "attached_reports" in context:
 		changed = (
-			changed or reports.manifest(doc, context, local_history=False) != context["attached_reports"]
+			changed
+			or reports.manifest(doc, context, local_history=False, settings=settings)
+			!= context["attached_reports"]
 		)
 	if changed or fingerprint(encounter_snapshot(doc)) != draft.input_hash:
 		draft.status = "Stale"
@@ -557,13 +584,12 @@ def approve_draft(name, modified):
 			values = {key: row[key] for key in ("medication", "drug_code", "dosage", "period", "dosage_form")}
 			values.update(strength=medicine["strength"], strength_uom=medicine["strength_uom"])
 			child_meta = frappe.get_meta(doc.meta.get_field(table).options)
-			for field in ("auto_pex_dispensing_quantity", "auto_pex_dispensing_uom", "comment"):
+			for field in ("auto_pex_dispensing_uom", "comment"):
 				if not child_meta.has_field(field):
 					raise DraftError(
-						"Prescription quantity/instruction fields are missing. Run the Auto Pex migration."
+						"Prescription unit/instruction fields are missing. Run the Auto Pex migration."
 					)
-			values["auto_pex_dispensing_quantity"] = row["dispensing_quantity"]
-			values["auto_pex_dispensing_uom"] = row["dispensing_uom"]
+			values["auto_pex_dispensing_uom"] = row.get("dispensing_uom") or ""
 			# sr_drug_instruction is a Link, so free text belongs in the standard comment field.
 			values["comment"] = row["instruction"]
 			doc.append(table, values)
@@ -610,53 +636,90 @@ def expire_jobs():
 			_persist(draft)
 
 
-def draft_permission(doc, user=None, ptype=None):
+def _audit_source_allowed(doctype, name, user, required=True, ptype="read", cache=None):
+	cache = cache if cache is not None else {}
+	key = (doctype, name, required, ptype)
+	if key not in cache:
+		try:
+			if not required and not frappe.db.exists(doctype, name):
+				cache[key] = True  # Remote history IDs are not necessarily local records.
+			else:
+				cache[key] = bool(frappe.has_permission(doctype, ptype, doc=name, user=user))
+		except frappe.DoesNotExistError:
+			cache[key] = False
+	return cache[key]
+
+
+def draft_permission(doc, user=None, ptype=None, *, sources=None, permission_cache=None):
 	user = user or frappe.session.user
 	if not doc.encounter:
 		return False
-	encounter = frappe.get_doc("Patient Encounter", doc.encounter)
 	required = "write" if ptype in ("write", "create", "delete") else "read"
-	if not frappe.has_permission("Patient Encounter", required, doc=encounter, user=user):
+	cache = permission_cache if permission_cache is not None else {}
+	if not _audit_source_allowed("Patient Encounter", doc.encounter, user, ptype=required, cache=cache):
 		return False
-	if not frappe.has_permission("Patient", "read", doc=doc.patient, user=user):
+	if not _audit_source_allowed("Patient", doc.patient, user, cache=cache):
 		return False
 	if required == "write" and ROLE not in frappe.get_roles(user):
 		return False
-	# Access to stored local source snapshots cannot outlive access to their source encounters.
-	context = json.loads(doc.context_json or "{}")
-	for source in context.get("attached_reports", []):
+	if doc.get("audit_storage_version") == 1:
+		if sources is None:
+			sources = frappe.get_all(
+				audit_storage.SOURCE,
+				filters={"draft": doc.name},
+				fields=["source_doctype", "source_name", "require_exists"],
+				limit_page_length=0,
+			)
+		dependencies = [(row.source_doctype, row.source_name, row.require_exists) for row in sources]
+	else:
+		# Legacy fallback is used only until the bounded storage migration has run.
+		value = doc.get("context_json")
+		if value is None and doc.get("name"):
+			value = frappe.db.get_value(DRAFT, doc.name, "context_json")
 		try:
-			if not frappe.has_permission("File", "read", doc=source["file_id"], user=user):
-				return False
-		except frappe.DoesNotExistError:
+			dependencies = audit_storage.context_sources(json.loads(value or "{}"))
+		except (ValueError, KeyError, TypeError, DraftError):
 			return False
-	for source in context.get("previous", []):
-		if frappe.db.exists("Patient Encounter", source["id"]) and not frappe.has_permission(
-			"Patient Encounter", "read", doc=source["id"], user=user
-		):
+	for doctype, name, must_exist in dependencies:
+		if not _audit_source_allowed(doctype, name, user, required=bool(must_exist), cache=cache):
 			return False
-	if context.get("investigation_source") != "Remote read-only API":
-		for source in context.get("investigations", []):
-			if source.get("doctype") not in investigations.SOURCE_FIELDS:
-				return False
-			try:
-				if not frappe.has_permission(source["doctype"], "read", doc=source["name"], user=user):
-					return False
-			except frappe.DoesNotExistError:
-				return False
 	return None
 
 
 def draft_query(user=None):
-	# get_list applies Patient Encounter permissions, including user-permission and custom app conditions.
+	# The Frappe permission query still checks every candidate, but it never loads
+	# large snapshots. Source references are batched; shared permission checks are
+	# reused only within this invocation, so revocations are observed next request.
 	user = user or frappe.session.user
 	names = frappe.get_list("Patient Encounter", pluck="name", limit_page_length=0, user=user)
-	if not names:
-		return "1=0"
-	candidates = frappe.get_all(
-		DRAFT, filters={"encounter": ["in", names]}, fields=["name", "encounter", "patient", "context_json"]
-	)
-	visible = [row.name for row in candidates if draft_permission(row, user=user, ptype="read") is not False]
+	visible, cache = [], {}
+	for offset in range(0, len(names), 500):
+		candidates = frappe.get_all(
+			DRAFT,
+			filters={"encounter": ["in", names[offset : offset + 500]]},
+			fields=["name", "encounter", "patient", "audit_storage_version"],
+			limit_page_length=0,
+		)
+		for start in range(0, len(candidates), 500):
+			batch = candidates[start : start + 500]
+			indexed = [row.name for row in batch if row.audit_storage_version == 1]
+			by_draft = {name: [] for name in indexed}
+			if indexed:
+				for row in frappe.get_all(
+					audit_storage.SOURCE,
+					filters={"draft": ["in", indexed]},
+					fields=["draft", "source_doctype", "source_name", "require_exists"],
+					limit_page_length=0,
+				):
+					by_draft[row.draft].append(row)
+			visible.extend(
+				row.name
+				for row in batch
+				if draft_permission(
+					row, user=user, ptype="read", sources=by_draft.get(row.name), permission_cache=cache
+				)
+				is not False
+			)
 	if not visible:
 		return "1=0"
 	return "`tabAuto Pex AI Draft`.`name` in (" + ",".join(frappe.db.escape(n) for n in visible) + ")"

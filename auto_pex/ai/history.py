@@ -6,8 +6,8 @@ import frappe
 from frappe.utils import add_days, getdate
 
 from auto_pex.ai import investigations
+from auto_pex.ai.operational_policy import allowed_uoms, limit
 from auto_pex.ai.pasted_catalog import (
-	MAX_MEDICINES,
 	additional_ids,
 	validate_mapping,
 	validate_settings_content,
@@ -23,26 +23,27 @@ from auto_pex.ai.schema import (
 )
 
 PATIENT_FIELDS = ("sex", "allergies", "medication", "medical_history", "surgical_history")
-DISPENSING_UOMS = {"PCS", "Nos"}
 
 
-def _linked_item_uoms(row):
+def _linked_item_uoms(row, settings=None):
 	"""Return enabled stock/conversion UOMs for one Medication Linked Item row."""
+	permitted = {unit.casefold(): unit for unit in allowed_uoms(settings)}
 	code = row.get("item")
 	if not code or frappe.db.get_value("Item", code, "disabled") == 1:
 		return None
 	stock_uom = row.get("stock_uom") or frappe.db.get_value("Item", code, "stock_uom")
-	if stock_uom not in DISPENSING_UOMS:
+	if not isinstance(stock_uom, str) or stock_uom.casefold() not in permitted:
 		return None
-	units = {stock_uom}
+	units = {permitted[stock_uom.casefold()]}
 	for conversion in frappe.get_all(
 		"UOM Conversion Detail",
 		filters={"parenttype": "Item", "parent": code},
 		fields=["uom", "conversion_factor"],
 		limit_page_length=501,
 	):
-		if conversion.get("uom") in DISPENSING_UOMS and (conversion.get("conversion_factor") or 0) > 0:
-			units.add(conversion.get("uom"))
+		unit = str(conversion.get("uom") or "").casefold()
+		if unit in permitted and (conversion.get("conversion_factor") or 0) > 0:
+			units.add(permitted[unit])
 	return sorted(units)
 
 
@@ -271,7 +272,9 @@ def fetch_history(encounter, settings, *, persist_context=None):
 	if persist_context:
 		persist_context(context)
 	try:
-		context["attached_reports"] = reports.manifest(encounter, context, local_history=local)
+		context["attached_reports"] = reports.manifest(
+			encounter, context, local_history=local, settings=settings
+		)
 	except Exception:
 		# Retain payment exclusions even if a later clinical file cannot be read.
 		if persist_context:
@@ -293,8 +296,20 @@ def source_ids(context):
 
 
 def medication_catalog(context, settings):
+	from auto_pex.ai.potency import is_historical_source
+	from auto_pex.ai.settings_policy import effective_rules, potency_policy, prescription_policy
+
 	pasted = validate_settings_content(settings)
 	mapped = {row["medication_id"]: row for row in pasted}
+	allowed_names = additional_ids(settings) | set(mapped)
+	rules = effective_rules(settings)
+	repeat_policy = potency_policy(settings)
+	historical_potencies = {
+		row["medication"]
+		for source in context["previous"]
+		for row in source["prescriptions"]
+		if is_historical_source(row, repeat_policy)
+	}
 	names = {
 		row["medication"]
 		for source in context["previous"]
@@ -303,8 +318,17 @@ def medication_catalog(context, settings):
 	}
 	names.update(additional_ids(settings))
 	names.update(mapped)
-	if len(names) > MAX_MEDICINES:
-		raise DraftError(f"The medication catalog exceeds {MAX_MEDICINES} medications.")
+	# Exclude withdrawn candidates before loading masters/Items or enforcing the size limit.
+	# A blocked historical medicine is evidence, not a currently permitted candidate.
+	names = {
+		name
+		for name in names
+		if not rules.get(name, {}).get("blocked")
+		and not (name in historical_potencies and name not in allowed_names)
+	}
+	maximum = limit(settings, "max_catalog_medications")
+	if len(names) > maximum:
+		raise DraftError(f"The medication catalog exceeds {maximum} medications.")
 	identifiers = {name.casefold(): name for name in names}
 	for row in pasted:
 		code = row.get("code", "").casefold()
@@ -325,7 +349,7 @@ def medication_catalog(context, settings):
 			continue
 		item_uoms = {}
 		for linked_item in doc.get("linked_items") or []:
-			units = _linked_item_uoms(linked_item)
+			units = _linked_item_uoms(linked_item, settings)
 			if units:
 				item_uoms[linked_item.item] = units
 		if not item_uoms:
@@ -334,6 +358,7 @@ def medication_catalog(context, settings):
 		medications.append(
 			{
 				"medication": name,
+				"generic_name": doc.get("generic_name"),
 				"pasted_knowledge": mapped.get(name),
 				"medication_class": doc.medication_class,
 				"strength": doc.get("strength"),
@@ -345,15 +370,21 @@ def medication_catalog(context, settings):
 		)
 	if unusable:
 		error = DraftError(
-			"Every permitted Medication must have an active linked Item with stock UOM PCS or Nos before AI generation."
+			"Every permitted Medication must have an active linked Item with a permitted stock UOM "
+			+ " or ".join(allowed_uoms(settings))
+			+ " before AI generation."
 		)
 		error.catalog_failure = {"unusable_medications": unusable}
 		raise error
 	if not medications:
 		raise DraftError("No active, supported medications were found for the clinical history.")
-	from auto_pex.ai.settings_policy import effective_rules
-
-	catalog = {"medications": medications, "rules": effective_rules(settings)}
+	catalog = {
+		"medications": medications,
+		"rules": rules,
+		"allowed_medications": sorted(allowed_names),
+		"prescription_policy": prescription_policy(settings),
+		"repeat_potency_policy": repeat_policy,
+	}
 	for key, doctype in (
 		("dosages", "Prescription Dosage"),
 		("periods", "Prescription Duration"),
@@ -412,7 +443,7 @@ def validate_catalog(proposal, catalog):
 			)
 		else:
 			permitted_uoms = medicine.get("drug_code_uoms", {}).get(row["drug_code"], [])
-			if row.get("dispensing_uom") not in permitted_uoms:
+			if row.get("dispensing_uom") and row.get("dispensing_uom") not in permitted_uoms:
 				issues.append(
 					proposal_issue(
 						index,

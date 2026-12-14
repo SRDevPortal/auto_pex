@@ -1,6 +1,7 @@
 import frappe
 from frappe.model.document import Document
 
+from auto_pex.ai.operational_policy import ROUTE_FIELDS, policy
 from auto_pex.ai.pasted_catalog import additional_ids, validate_mapping, validate_settings_content
 from auto_pex.ai.provider import validate_url
 from auto_pex.ai.schema import DraftError
@@ -8,6 +9,18 @@ from auto_pex.ai.settings_policy import effective_rules
 
 
 class AutoPexAISettings(Document):
+	def route_options(self):
+		meta = frappe.get_meta("Patient Encounter")
+		return {
+			field: meta.get_field(target).options
+			for field, (target, _) in ROUTE_FIELDS.items()
+			if meta.get_field(target) and meta.get_field(target).fieldtype == "Select"
+		}
+
+	def before_validate(self):
+		for field, options in self.route_options().items():
+			self.meta.get_field(field).options = options
+
 	def onload(self):
 		from auto_pex.ai.provider import SYSTEM_PROMPT
 		from auto_pex.ai.reports import EXTRACTION_PROMPT
@@ -15,8 +28,25 @@ class AutoPexAISettings(Document):
 		self.set_onload(
 			"default_prompts", {"draft_prompt": SYSTEM_PROMPT, "report_prompt": EXTRACTION_PROMPT}
 		)
+		self.set_onload("route_options", self.route_options())
 
 	def validate(self):
+		operations = policy(self)
+		meta = frappe.get_meta("Patient Encounter")
+		for target, value in operations["route"].items():
+			field = meta.get_field(target)
+			if (
+				not field
+				or (field.fieldtype == "Select" and value not in (field.options or "").splitlines())
+				or (field.fieldtype == "Link" and not frappe.db.exists(field.options, value))
+			):
+				frappe.throw(f"Select an existing encounter value for {target}.")
+		for uom in operations["allowed_item_uoms"]:
+			if not frappe.db.exists("UOM", uom):
+				frappe.throw(f"Allowed Item Unit {uom} does not exist.")
+		print_type = frappe.db.get_value("Print Format", operations["prescription_print_format"], "doc_type")
+		if print_type and print_type != "Patient Encounter":
+			frappe.throw("Prescription Print Format must belong to Patient Encounter.")
 		rows = validate_settings_content(self, require_content=bool(self.enabled))
 		for row in rows:
 			validate_mapping(row)
@@ -30,7 +60,7 @@ class AutoPexAISettings(Document):
 				medicine = validate_mapping({"medication_id": name, "drug_code": pack["drug_code"]})
 				linked = next(row for row in medicine.get("linked_items") if row.item == pack["drug_code"])
 				if (
-					pack["dispensing_uom"] not in (_linked_item_uoms(linked) or [])
+					pack["dispensing_uom"] not in (_linked_item_uoms(linked, self) or [])
 					or not frappe.db.exists("Prescription Duration", pack["period"])
 					or ("drug_codes" in rule and pack["drug_code"] not in rule["drug_codes"])
 					or ("periods" in rule and pack["period"] not in rule["periods"])

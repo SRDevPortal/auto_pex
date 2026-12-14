@@ -1,6 +1,5 @@
 import frappe
 
-
 PRX_READY_STATUS = "PRX Ready"
 
 

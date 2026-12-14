@@ -42,11 +42,12 @@
   },
   {
    "fieldname": "dosage",
-   "label": "Dosage / Frequency",
+   "label": "Dosage",
    "fieldtype": "Link",
    "options": "Prescription Dosage",
    "reqd": 1,
-   "in_list_view": 1
+   "in_list_view": 1,
+   "description": "Medicine Form Rules in Auto Pex AI Settings determine whether this is planned packs (N UNIT) or an administration schedule."
   },
   {
    "fieldname": "period",
@@ -84,16 +85,19 @@
    "fieldname": "dispensing_quantity",
    "label": "Dispensing Quantity",
    "fieldtype": "Float",
-   "reqd": 1,
-   "in_list_view": 1,
-   "description": "Total quantity to supply, not the dose per administration."
+   "reqd": 0,
+   "in_list_view": 0,
+   "description": "Historical value only; Auto Pex no longer uses Dispensing Quantity.",
+   "hidden": 1,
+   "read_only": 1,
+   "print_hide": 1
   },
   {
    "fieldname": "dispensing_uom",
    "label": "Dispensing Unit",
    "fieldtype": "Link",
    "options": "UOM",
-   "reqd": 1
+   "reqd": 0
   }
  ],
  "sort_field": "modified",

@@ -108,7 +108,7 @@ class RepeatTests(Base):
 		clinical["current"]["instruction"] = "Repeat last prescription. Send A 3 PCS"
 		baseline = repeat_baseline(clinical)
 		self.assertEqual(baseline["mode"], "repeat_with_quantity_overrides")
-		self.assertEqual(baseline["quantity_overrides"][0]["dispensing_quantity"], 3)
+		self.assertEqual(baseline["quantity_overrides"][0]["planned_packs"], 3)
 		with self.assertRaises(ProposalValidationError):
 			prescriptions.validate_complete(value, permitted, history.source_ids(clinical), 20, clinical)
 
@@ -128,11 +128,10 @@ class RepeatTests(Base):
 			(5, "drug_code"),
 			(6, "source_ids"),
 			(6, "medication"),
-			(6, "dispensing_quantity"),
 		):
 			self.assertTrue(any(i.get("row") == row and i["field"] == field for i in issues), (row, field))
 		self.assertIn("Allowed values: ITEM-E", str(error.exception))
-		self.assertIn("Expected: 2", str(error.exception))
+		self.assertFalse(any(i["field"] == "dispensing_quantity" for i in issues))
 		self.assertEqual(value, original)
 
 	def test_baseline_is_latest_submitted_prescription_independent_of_history_order(self):
@@ -193,7 +192,7 @@ class RepeatTests(Base):
 				any(i.get("row") == 5 and i["field"] == "drug_code" for i in error.exception.issues)
 			)
 			self.assertTrue(
-				any(i.get("row") == 6 and i["field"] == "dispensing_quantity" for i in error.exception.issues)
+				any(i.get("row") == 6 and i["field"] == "source_ids" for i in error.exception.issues)
 			)
 
 	def test_pack_rules_are_exact_and_never_apply_to_another_period(self):
@@ -202,15 +201,15 @@ class RepeatTests(Base):
 		clinical["previous"][1]["prescriptions"] = copy.deepcopy(value["items"])
 		value["items"][0]["dispensing_quantity"] = 2
 		prescriptions.validate_complete(value, permitted, history.source_ids(clinical), 20, clinical)
-		value["items"][0]["dispensing_quantity"] = 1
+		value["items"][0]["dispensing_uom"] = "Nos"
+		permitted["medications"][-1]["drug_code_uoms"]["ITEM-H"].append("Nos")
 		with self.assertRaisesRegex(ProposalValidationError, "pack rule"):
 			prescriptions.validate_complete(value, permitted, history.source_ids(clinical), 20, clinical)
 		value["items"][0]["period"] = "PERIOD-2"
 		permitted["periods"].append("PERIOD-2")
 		prescriptions.validate_complete(value, permitted, history.source_ids(clinical), 20, clinical)
 		value["items"][0]["dispensing_quantity"] = 1.5
-		with self.assertRaisesRegex(ProposalValidationError, "whole number"):
-			prescriptions.validate_complete(value, permitted, history.source_ids(clinical), 20, clinical)
+		prescriptions.validate_complete(value, permitted, history.source_ids(clinical), 20, clinical)
 
 	def test_pack_configuration_rejects_ambiguous_and_invalid_counts(self):
 		rule = repeat_case()[1]["rules"]["H"]["repeat_dispensing"][0]
@@ -219,9 +218,6 @@ class RepeatTests(Base):
 			None,
 			{},
 			[rule, rule],
-			[{**rule, "dispensing_quantity": True}],
-			[{**rule, "dispensing_quantity": 0}],
-			[{**rule, "dispensing_quantity": 1.5}],
 			[{**rule, "dispensing_uom": "ml"}],
 			[{**rule, "period": ""}],
 		):

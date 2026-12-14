@@ -17,8 +17,16 @@ doc_events = {
 after_install = "auto_pex.ai.setup.setup"
 after_migrate = "auto_pex.ai.setup.setup"
 doctype_js = {"Patient Encounter": "public/js/ai_followup.js"}
-has_permission = {"Auto Pex AI Draft": "auto_pex.ai.workflow.draft_permission"}
-permission_query_conditions = {"Auto Pex AI Draft": "auto_pex.ai.workflow.draft_query"}
+has_permission = {
+    "Auto Pex AI Draft": "auto_pex.ai.workflow.draft_permission",
+    "Auto Pex AI Audit Snapshot": "auto_pex.ai.audit_storage.private_permission",
+    "Auto Pex AI Audit Source": "auto_pex.ai.audit_storage.private_permission",
+}
+permission_query_conditions = {
+    "Auto Pex AI Draft": "auto_pex.ai.workflow.draft_query",
+    "Auto Pex AI Audit Snapshot": "auto_pex.ai.audit_storage.private_query",
+    "Auto Pex AI Audit Source": "auto_pex.ai.audit_storage.private_query",
+}
 scheduler_events = {"hourly": ["auto_pex.ai.workflow.expire_jobs"]}
 
 # Apps

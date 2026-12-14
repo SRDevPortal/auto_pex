@@ -1,0 +1,8 @@
+{
+ "dispensing_optional": true,
+ "form_rules": [
+  {"dosage_form": "Drops", "dosage_meaning": "Administration Schedule", "default_packs": 1, "allow_order_override": 0},
+  {"dosage_form": "Syrup", "dosage_meaning": "Planned Packs", "default_packs": 2, "allow_order_override": 1},
+  {"dosage_form": "Cream", "dosage_meaning": "Planned Packs", "default_packs": 3, "allow_order_override": 1}
+ ]
+}

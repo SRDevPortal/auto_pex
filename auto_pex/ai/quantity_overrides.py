@@ -19,7 +19,7 @@ def instruction_text(value):
 	return unescape(strip_html(text))
 
 
-def explicit_quantities(context, baseline):
+def explicit_quantities(context, baseline, catalog=None):
 	"""Accept exact names or unique product codes, preserving the instruction's source."""
 	aliases = {}
 	for row in baseline["prescriptions"]:
@@ -73,6 +73,25 @@ def explicit_quantities(context, baseline):
 					clause,
 					flags=re.I,
 				).strip()
+				# Current planned-pack orders have their own form/count/directions validator.
+				# Do not also reject them using the older name-first PCS/Nos-only grammar.
+				if catalog is not None and source is current and field in ("sr_notes", "instruction"):
+					from auto_pex.ai.form_policy import current_order, medicine_form, pack_defaults
+
+					order_context = {
+						**context,
+						"current": {**current, "notes": {"sr_notes": clause}, "instruction": ""},
+					}
+					order = current_order(order_context, catalog)
+					if (
+						order["targets"]
+						and not order["issues"]
+						and all(
+							medicine_form(target, catalog) in pack_defaults(catalog)
+							for target in order["targets"]
+						)
+					):
+						continue
 				matches = [(pattern.fullmatch(clause), keys) for pattern, keys in patterns]
 				matches = [(match, keys) for match, keys in matches if match]
 				keys = set().union(*(keys for _, keys in matches))
@@ -104,7 +123,7 @@ def explicit_quantities(context, baseline):
 				key = next(iter(keys))
 				quantity, unit = int(count), "Nos" if match["unit"].lower() == "nos" else "PCS"
 				old = resolved.get(key)
-				if old and (old["dispensing_quantity"], old["dispensing_uom"]) != (quantity, unit):
+				if old and (old["planned_packs"], old["dispensing_uom"]) != (quantity, unit):
 					issues.append(
 						proposal_issue(
 							None,
@@ -119,7 +138,7 @@ def explicit_quantities(context, baseline):
 					resolved[key] = {
 						"medication_class": key[0],
 						"medication": key[1],
-						"dispensing_quantity": quantity,
+						"planned_packs": quantity,
 						"dispensing_uom": unit,
 						"source_ids": [],
 					}

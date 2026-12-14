@@ -1,9 +1,7 @@
-import json
-
 import frappe
 from frappe.model.document import Document
 
-from auto_pex.ai import history, prescriptions
+from auto_pex.ai import audit_storage, history, prescriptions
 from auto_pex.ai.workflow import EDITABLE, check_reviewer, proposal_from_draft
 
 
@@ -29,15 +27,33 @@ class AutoPexAIDraft(Document):
 					)
 		self.check_permission("write")
 		proposal = proposal_from_draft(self)
-		context = json.loads(self.context_json)
+		context = audit_storage.read_json(self, "context_json")
 		settings = frappe.get_single("Auto Pex AI Settings")
 		prescriptions.validate_complete(
 			proposal,
-			json.loads(self.catalog_json),
+			audit_storage.read_json(self, "catalog_json"),
 			history.source_ids(context),
 			settings.max_medications,
 			context,
 		)
+
+	def before_save(self):
+		audit_storage.compact(self)
+
+	def save_version(self):
+		# Legacy inline evidence has already been archived. Track references and clinician
+		# edits, without copying the old inline evidence into another Version record.
+		before = self._doc_before_save
+		values = {key: before.get(key) for key in audit_storage.FIELDS} if before else {}
+		try:
+			if before:
+				for key in values:
+					before.set(key, None)
+			super().save_version()
+		finally:
+			if before:
+				for key, value in values.items():
+					before.set(key, value)
 
 	def on_trash(self):
 		frappe.throw(

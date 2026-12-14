@@ -19,7 +19,13 @@ def run():
 	frappe.set_user("Administrator")
 	frappe.db.savepoint("auto_pex_smoke")
 	try:
+		# Route settings now validate their Link against the site's sales-type master.
+		if not frappe.db.exists("SR Sales Type", "Repeat"):
+			frappe.get_doc(
+				{"doctype": "SR Sales Type", "name": "Repeat", "sr_sales_type_name": "Repeat", "is_active": 1}
+			).db_insert()
 		content_checks = _check_pasted_settings(prefix)
+		content_checks.update(_check_operational_settings())
 		# Low-level inserts isolate fixtures from unrelated patient/encounter messaging hooks.
 		patient = frappe.get_doc(
 			{
@@ -244,8 +250,8 @@ def _check_pasted_settings(prefix):
 	saved.quantity_defaults[0].dispensing_quantity = 3
 	saved.save()
 	saved = frappe.get_single("Auto Pex AI Settings")
-	assert workflow.config_hash(saved) != before
-	assert effective_rules(saved)[medicine.name]["repeat_dispensing"][0]["dispensing_quantity"] == 3
+	assert workflow.config_hash(saved) == before
+	assert "dispensing_quantity" not in effective_rules(saved)[medicine.name]["repeat_dispensing"][0]
 	saved.quantity_defaults[0].dispensing_uom = "Nos"
 	try:
 		saved.save()
@@ -267,8 +273,64 @@ def _check_pasted_settings(prefix):
 	return {
 		"large_multiline_settings_save_and_parse": "passed",
 		"invalid_catalog_save_rejected": "passed",
-		"editable_prompts_and_quantity_defaults_persist_and_invalidate_drafts": "passed",
+		"editable_prompts_persist_retired_count_is_ignored": "passed",
 		"unsupported_default_item_unit_rejected": "passed",
+	}
+
+
+def _check_operational_settings():
+	from auto_pex.ai.operational_policy import policy
+	from auto_pex.patches.add_operational_policy import execute
+
+	config = frappe.get_single("Auto Pex AI Settings")
+	original = {
+		field: config.get(field)
+		for field in (
+			"max_catalog_medications",
+			"report_max_files",
+			"generation_timeout_seconds",
+			"route_encounter_place",
+		)
+	}
+	original_mappings = [
+		{"mapping_type": row.mapping_type, "value": row.value} for row in config.payment_attachment_mappings
+	]
+	before = workflow.config_hash(config)
+	config.max_catalog_medications = 151
+	config.report_max_files = 5
+	config.generation_timeout_seconds = 600
+	config.route_encounter_place = "OPD"
+	config.set("payment_attachment_mappings", [])
+	config.save()
+	saved = frappe.get_single("Auto Pex AI Settings")
+	assert saved.max_catalog_medications == 151 and saved.report_max_files == 5
+	assert saved.route_encounter_place == "OPD" and saved.generation_timeout_seconds == 600
+	assert workflow.config_hash(saved) != before
+	chosen = policy(saved)
+	execute()
+	assert policy(frappe.get_single("Auto Pex AI Settings")) == chosen
+	for field, invalid in (
+		("max_catalog_medications", 1001),
+		("report_max_files", 0),
+		("route_encounter_place", "NONEXISTENT-PLACE"),
+	):
+		rejected = frappe.get_single("Auto Pex AI Settings")
+		rejected.set(field, invalid)
+		try:
+			rejected.save()
+		except frappe.ValidationError:
+			pass
+		else:
+			raise AssertionError(f"Invalid operational setting accepted: {field}")
+	assert policy(frappe.get_single("Auto Pex AI Settings")) == chosen
+	config = frappe.get_single("Auto Pex AI Settings")
+	config.update(original)
+	config.set("payment_attachment_mappings", original_mappings)
+	config.save()
+	return {
+		"operational_settings_persist_and_invalidate_drafts": "passed",
+		"invalid_operational_settings_rejected": "passed",
+		"migration_preserves_saved_choices_and_empty_payment_table": "passed",
 	}
 
 

@@ -40,6 +40,13 @@ def _make_inactive_status_mapping():
 	suffix = uuid4().hex[:8]
 	status_name = f"AUTO PEX TEST INACTIVE {suffix}"
 	item_code = _get_unmapped_item_code()
+	sales_type = frappe.get_doc(
+		{
+			"doctype": "SR Sales Type",
+			"sr_sales_type_name": f"AUTO PEX TEST SALES {suffix}",
+			"is_active": 1,
+		}
+	).insert(ignore_permissions=True)
 
 	frappe.get_doc(
 		{
@@ -55,7 +62,7 @@ def _make_inactive_status_mapping():
 			"item": item_code,
 			"is_active": 1,
 			"encounter_type": "Order",
-			"sales_type": "Fresh",
+			"sales_type": sales_type.name,
 			"encounter_status": status_name,
 		}
 	).insert(ignore_permissions=True)

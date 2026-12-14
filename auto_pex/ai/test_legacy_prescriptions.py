@@ -16,6 +16,7 @@ from auto_pex.ai.schema import (
 	encounter_snapshot,
 	fingerprint,
 	validate_proposal,
+	without_dispensing_quantity,
 )
 from auto_pex.ai.test_followup import Base, catalog, context, encounter, proposal, settings
 
@@ -51,6 +52,8 @@ def full_catalog():
 class LegacyPrescriptionTests(Base):
 	def test_every_missing_required_row_field_names_row_and_exact_field(self):
 		for field in ITEM_SCHEMA["required"]:
+			if field in prescriptions.DISPENSING_FIELDS:
+				continue
 			with self.subTest(field=field):
 				value = proposal()
 				value["items"].insert(0, {**copy.deepcopy(value["items"][0]), "medication": "MED-2"})
@@ -80,8 +83,7 @@ class LegacyPrescriptionTests(Base):
 	def test_blank_and_invalid_values_have_precise_diagnostics(self):
 		for field, values in (
 			("drug_code", ["", " ", None]),
-			("dispensing_uom", ["", " ", None]),
-			("dispensing_quantity", [0, -1, float("nan"), float("inf"), True, "30", None]),
+			("dispensing_uom", [123, []]),
 		):
 			for invalid in values:
 				with self.subTest(field=field, value=invalid):
@@ -114,15 +116,15 @@ class LegacyPrescriptionTests(Base):
 		self.assertEqual(len(candidates), 33)
 		for row in candidates:
 			self.assertEqual(row["drug_code"], "ITEM-1")
-			self.assertIsNone(row["dispensing_quantity"])
+			self.assertNotIn("dispensing_quantity", row)
 			self.assertIsNone(row["dispensing_uom"])
-			self.assertEqual(row["unresolved_fields"], ["dispensing_quantity", "dispensing_uom"])
+			self.assertEqual(row["unresolved_fields"], [])
 		self.assertEqual(data, original)
 		data["previous"][0]["prescriptions"][0].update(
 			auto_pex_dispensing_quantity=42.5, auto_pex_dispensing_uom="ml"
 		)
 		candidate = prescriptions.historical_candidates(data, full_catalog())[0]
-		self.assertEqual(candidate["dispensing_quantity"], 42.5)
+		self.assertNotIn("dispensing_quantity", candidate)
 		self.assertEqual(candidate["dispensing_uom"], "ml")
 		self.assertEqual(candidate["value_sources"]["dispensing_uom"], "historical auto_pex_dispensing_uom")
 
@@ -183,17 +185,16 @@ class LegacyPrescriptionTests(Base):
 		with self.assertRaisesRegex(ProposalValidationError, "blocked"):
 			prescriptions.validate_for_review(value, permitted, {"PREV-1"}, 20)
 
-	def test_missing_supply_fields_use_review_without_placeholders(self):
+	def test_missing_supply_fields_pass_review_without_placeholders(self):
 		for field in ("dispensing_quantity", "dispensing_uom"):
 			with self.subTest(field=field):
 				value = proposal()
 				del value["items"][0][field]
 				result, issues = prescriptions.validate_for_review(value, catalog(), {"PREV-1"}, 20)
 				validate_proposal(result, {"PREV-1"})
-				self.assertEqual(result["outcome"], "unable_to_draft")
-				self.assertEqual(result["items"], [])
-				self.assertTrue(all(issue["field"] == field for issue in issues))
-				self.assertIn("Reviewer input required", " ".join(result["missing_information"]))
+				self.assertEqual(result, without_dispensing_quantity(value))
+				self.assertEqual(issues, [])
+				self.assertEqual(result["missing_information"], [])
 
 	def test_synthetic_confirmed_repeat_generation_and_failed_response_survive_reload(self):
 		for mode in ("unresolved", "approved_supply", "invalid_dosage"):
@@ -270,36 +271,25 @@ class LegacyPrescriptionTests(Base):
 					self.assertTrue(
 						all(
 							row["drug_code"] == "ITEM-1"
-							and row["dispensing_quantity"] is None
+							and "dispensing_quantity" not in row
 							and row["dispensing_uom"] is None
 							for row in payload["historical_prescription_candidates"]
 						)
 					)
 					audit = json.loads(stored.context_json)["proposal_validation"]
 					self.assertEqual(audit["proposal"]["items"][0]["drug_code"], "ITEM-1")
-					self.assertEqual(
-						audit["proposal"]["items"][0]["dispensing_quantity"],
-						response["items"][0]["dispensing_quantity"],
-					)
+					self.assertNotIn("dispensing_quantity", audit["proposal"]["items"][0])
 					if mode == "unresolved":
-						self.assertEqual(stored.status, "Needs Review", stored.get("failure_reason"))
-						self.assertEqual(stored.items, [])
-						self.assertIn("field dispensing_quantity:", stored.warnings)
-						self.assertIn("field dispensing_uom:", stored.warnings)
-						self.assertEqual(doc.sr_encounter_status, "Confirmed")
-						self.assertEqual(workflow.proposal_from_draft(stored)["outcome"], "unable_to_draft")
-						stored.concerns_resolved, stored.review_notes = 1, "Reviewed"
-						self.db.get_value.return_value = "PRACTITIONER"
-						with (
-							patch.object(workflow, "_review_document", return_value=stored),
-							self.assertRaisesRegex(DraftError, "could not support a draft"),
-						):
-							workflow.approve_draft("DRAFT", "v1")
-						doc.save.assert_not_called()
+						self.assertEqual(stored.status, "Ready", stored.get("failure_reason"))
+						self.assertEqual(len(stored.items), 1)
+						self.assertNotIn("dispensing_quantity", stored.items[0])
+						self.assertEqual(stored.items[0]["dispensing_uom"], "")
+						self.assertFalse(stored.warnings)
+						self.assertIsNone(doc.get("drug_prescription"))
 					elif mode == "approved_supply":
 						self.assertEqual(stored.status, "Ready", stored.get("failure_reason"))
 						self.assertEqual(stored.items[0]["drug_code"], "ITEM-1")
-						self.assertEqual(stored.items[0]["dispensing_quantity"], 30)
+						self.assertNotIn("dispensing_quantity", stored.items[0])
 						self.assertEqual(stored.items[0]["dispensing_uom"], "Nos")
 					else:
 						self.assertEqual(stored.status, "Failed")
@@ -311,5 +301,5 @@ class LegacyPrescriptionTests(Base):
 	def test_provider_prompt_requires_approved_supply_evidence(self):
 		instructions = provider.instructions_for(settings())
 		self.assertIn("auto_pex_dispensing_uom maps to dispensing_uom", instructions)
-		self.assertIn("Never insert a placeholder quantity", instructions)
-		self.assertIn("explicit\napproved prescribing rule", instructions)
+		self.assertIn('"dispensing_optional": true', instructions)
+		self.assertIn("actual supplied quantities", instructions)

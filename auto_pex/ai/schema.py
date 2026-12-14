@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import math
 
 import frappe
 from jsonschema import Draft202012Validator
@@ -29,7 +28,7 @@ RX_FIELDS = (
 	"auto_pex_dispensing_quantity",
 	"auto_pex_dispensing_uom",
 )
-PROMPT_VERSION = "followup-v14-editable-draft-report-prompts"
+PROMPT_VERSION = "followup-v21-current-pack-order-clauses"
 # Frappe Float fields use DECIMAL(21,9): whole pack counts must fit 12 integer digits.
 MAX_PACK_COUNT = 999_999_999_999
 
@@ -53,8 +52,7 @@ ITEM_SCHEMA = object_schema(
 		"dosage": TEXT,
 		"period": TEXT,
 		"dosage_form": TEXT,
-		"dispensing_quantity": {"type": "number"},
-		"dispensing_uom": TEXT,
+		"dispensing_uom": {"type": ["string", "null"]},
 		"instruction": TEXT,
 		"rationale": TEXT,
 		"source_ids": TEXT_LIST,
@@ -105,14 +103,12 @@ def fingerprint(value):
 	).hexdigest()
 
 
-def matches_route(encounter):
+def matches_route(encounter, settings=None):
+	from auto_pex.ai.operational_policy import route
+
 	return all(
-		str(encounter.get(key) or "").strip().lower() == expected
-		for key, expected in (
-			("sr_encounter_type", "order"),
-			("sr_encounter_place", "online"),
-			("sr_sales_type", "repeat"),
-		)
+		str(encounter.get(key) or "").strip().casefold() == expected.casefold()
+		for key, expected in route(settings).items()
 	)
 
 
@@ -145,6 +141,8 @@ def encounter_snapshot(doc):
 
 
 def validate_proposal(proposal, source_ids, max_items=20):
+	# Old responses may contain the retired field. It is never validated or applied.
+	proposal = without_dispensing_quantity(proposal)
 	issues = []
 	for error in Draft202012Validator(PROPOSAL_SCHEMA).iter_errors(proposal):
 		path = list(error.absolute_path)
@@ -153,7 +151,7 @@ def validate_proposal(proposal, source_ids, max_items=20):
 		field = next((part for part in reversed(path) if part in properties), "items" if row else "response")
 		if error.validator == "required":
 			for required in error.validator_value:
-				if required not in error.instance:
+				if required not in error.instance and not (row and required == "dispensing_uom"):
 					issue = proposal_issue(row, required, "required field is missing")
 					if issue not in issues:
 						issues.append(issue)
@@ -177,34 +175,12 @@ def validate_proposal(proposal, source_ids, max_items=20):
 	for index, row in enumerate(items, 1):
 		if not isinstance(row, dict):
 			continue
-		quantity = row.get("dispensing_quantity")
-		try:
-			finite_quantity = math.isfinite(quantity) if isinstance(quantity, int | float) else False
-		except OverflowError:
-			finite_quantity = False
-		if isinstance(quantity, int | float) and (
-			not finite_quantity or isinstance(quantity, bool) or quantity <= 0
-		):
-			issues.append(proposal_issue(index, "dispensing_quantity", "must be a finite positive number"))
-		elif (
-			isinstance(quantity, int | float) and row.get("dispensing_uom") in ("PCS", "Nos") and quantity % 1
-		):
-			issues.append(proposal_issue(index, "dispensing_quantity", "pack count must be a whole number"))
-		elif (
-			isinstance(quantity, int | float)
-			and row.get("dispensing_uom") in ("PCS", "Nos")
-			and quantity > MAX_PACK_COUNT
-		):
-			issues.append(
-				proposal_issue(index, "dispensing_quantity", "pack count exceeds the ERP storage limit")
-			)
 		for key in (
 			"medication",
 			"drug_code",
 			"dosage",
 			"period",
 			"dosage_form",
-			"dispensing_uom",
 			"rationale",
 		):
 			if isinstance(row.get(key), str) and not row[key].strip():
@@ -226,3 +202,16 @@ def validate_proposal(proposal, source_ids, max_items=20):
 	if issues:
 		raise ProposalValidationError(issues)
 	return proposal
+
+
+def without_dispensing_quantity(value):
+	"""Exclude retired quantity fields from AI input/output without changing stored evidence."""
+	if isinstance(value, dict):
+		return {
+			key: without_dispensing_quantity(item)
+			for key, item in value.items()
+			if key not in {"dispensing_quantity", "auto_pex_dispensing_quantity"}
+		}
+	if isinstance(value, list):
+		return [without_dispensing_quantity(item) for item in value]
+	return value

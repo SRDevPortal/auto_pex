@@ -17,20 +17,19 @@ class ValidationEdgeTests(Base):
 		validate_proposal(value, history.source_ids(clinical), 20)
 		value["items"][0]["dispensing_quantity"] += 1
 		issues = prescriptions.collect_issues(value, catalog, history.source_ids(clinical), 20, clinical)
-		self.assertTrue(any("storage limit" in issue["reason"] for issue in issues))
+		self.assertFalse(any(issue["field"] == "dispensing_quantity" for issue in issues))
 		clinical["current"]["instruction"] = f"Send A {MAX_PACK_COUNT + 1} PCS"
 		self.assertTrue(repeat_baseline(clinical)["issues"])
-		with self.assertRaises(ValueError):
-			validate_pack_rules(
-				[
-					{
-						"drug_code": "ITEM-A",
-						"period": "PERIOD-1",
-						"dispensing_quantity": MAX_PACK_COUNT + 1,
-						"dispensing_uom": "PCS",
-					}
-				]
-			)
+		validate_pack_rules(
+			[
+				{
+					"drug_code": "ITEM-A",
+					"period": "PERIOD-1",
+					"dispensing_quantity": MAX_PACK_COUNT + 1,
+					"dispensing_uom": "PCS",
+				}
+			]
+		)
 
 	def test_invalid_field_types_and_extreme_numbers_do_not_crash_collection(self):
 		clinical, catalog, value = repeat_case()

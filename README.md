@@ -69,6 +69,123 @@ the permitted catalog, add its exact Medication ID under **Additional Permitted
 Medications**. Ambiguous or unsupported changes are reported for review.
 After a prompt-policy update, regenerate pending drafts before approval.
 
+#### Bharat prescription and invoice scanning workflow
+
+Open **Auto Pex AI Settings > Prescription and Billing Rules** to edit the policy.
+The **Medicine Form Rules** table controls each form's **Dosage Meaning**, **Default Packs**
+and **Allow Order Override**. **Dispensing Unit Is Optional** controls whether
+the unit may be omitted. Dispensing Quantity is no longer used by Auto Pex. Generation, validation, review and approval use these saved values;
+the prompt and audit snapshots include the same policy. Each change invalidates pending drafts.
+Form names match Medication master Dosage Form names without changing those masters. Adding a
+new form needs no code change. Forms without a rule use administration-schedule validation.
+
+The initial Bharat values below are installed once. Future migrations preserve saved rules,
+including an intentionally empty table or unchecked optional-dispensing setting. The section
+is visible below the connection controls; it is separate from **Unit Defaults** (the existing defaults table).
+
+Dispensing Quantity is excluded from model input/output, review fields and comparisons, validation,
+missing-quantity warnings and approval writes. Historical quantity columns remain hidden and read-only;
+existing values are preserved. Dispensing Unit remains optional with the initial settings and, when supplied,
+must be a permitted Item unit. Planned pack counts remain in the form rules and N UNIT Dosage.
+Staff scanning the Sales Invoice determines actual supplied quantities; generation and
+approval do not create invoices or alter scanned order-item quantities.
+
+| Medicine form | Dosage | Instruction |
+| --- | --- | --- |
+| Drops | Preserve the prescribed administration schedule; each selected medicine represents one pack. | Preserve medicine-specific directions. |
+| Syrup | Default `2 UNIT`, or an explicit current-order pack count. | Authorized administration directions, separate from planned packs. |
+| Cream | Default `3 UNIT`, or an explicit current-order pack count. | Authorized application directions, separate from planned pieces. |
+
+The saved form rules take precedence over legacy dispensing defaults. They never change Medication
+masters or Strength. Existing ERP Dosage identifiers are required; missing identifiers are reported,
+not created. Syrup/cream UNIT labels need no administration schedule. Written instructions are
+checked separately for missing/conflicting directions, with source checks on explicit pack orders.
+
+`Send only 2 pieces of Le Cream` selects exactly that cream at `2 UNIT`.
+`Add Only 2 units of Syrup` selects one syrup only when the latest submitted plan identifies
+exactly one supported syrup. It does not choose between multiple syrups using catalog descriptions.
+Named requests support exact names, catalog aliases and names without their trailing pack size.
+Current totals can be separate sentences or rich-text paragraphs, including
+`Patient improved. Send 5 pieces of Le Cream` and
+`Repeat last prescription. Send 6 pieces of Le Cream`. The planned-pack validator handles
+these current orders without also applying the legacy name-first PCS/Nos parser. Each
+counted medicine in an `and` list retains its own total. Incremental wording such as
+`Add 2 more pieces`, signed counts, conflicting totals and unresolved prose require review;
+they must not silently fall back to the default. Both `N UNIT` and `N UNITS` ERP labels work.
+Unrecognized exclusive orders, conflicting counts and ambiguous products require clarification.
+Current order requests come from Order/Followup Notes (`sr_notes`) or encounter instructions.
+Historical notes are not new orders. A pack-only request preserves authorized directions and cites
+their source; it does not authorize a new administration regimen.
+
+Preparation records excluded medicines and planned-pack adjustments, retaining the raw AI response.
+Approval independently rechecks the same rules, including any clinician edits. Prompt version
+`followup-v21-current-pack-order-clauses` invalidates older pending drafts; regenerate after deployment.
+For staging acceptance, migrate the app schema, restart web/workers, and apply the explicit Bharat
+print-directions patch described below. Then exercise the five supplied cream, override, syrup-only,
+drops and invoice-scanning scenarios. Local synthetic tests are in `test_form_policy.py` and
+`test_repeat_review.cjs`; they do not establish live worker/browser or staging acceptance.
+
+The 2026-12-14 local recheck added `test_pack_order_variants.py` and the GET-only
+`auto_pex/tests/replay_bharat_pack_matrix_readonly.py`. The replay uses live Bharat Medication,
+linked Item, Dosage, duration and print-format records, with synthetic order notes, directions,
+provider output, persistence and reviewer identity. Its 33 cases execute local generation,
+approval and actual prescription-row rendering: Cream/Syrup/Oil defaults, explicit 5/6/10
+totals, surrounding notes, repeat-plus-total and exclusive orders. It checks no prescription
+writes during generation, one application at approval, duplicate rejection, preserved Strength,
+directions and history, no dispensing quantity, and no changes to scanned invoice items.
+Oil's two-pack default is a mock value only; the replay does not add an Oil rule to Bharat.
+The live Dosage identifiers include `5 UNITS`, `6 UNITS` and `10 UNITS`.
+The completed recheck passed 234 AI tests, 33 API/mapping tests and 12 JavaScript tests,
+plus the 33 live-master mocks and rollback-only site/print/mapping smoke checks. A broader
+GET-only audit inspected 11 historical failed drafts and 12 medicines with no linked Item
+mismatches. Seven old drafts lack a complete saved proposal/catalog/history for exact replay;
+they are not counted as successful replays. The four reported drafts were checked separately
+through preparation and validation, including explicit reviewer-source mocks where required.
+The print rendering uses a locally patched copy; the live print patch is still pending.
+Local database, print maintenance and mapping smoke tests roll back their fixtures.
+Live AI generation, an actual clinician approval session and the untagged payment image
+remain separate staging checks. No model calls or remote writes occur in these replays.
+
+The failed syrup draft can be replayed through local validation without changing Bharat:
+`env/bin/python apps/auto_pex/auto_pex/tests/replay_bharat_forms_readonly.py` from the bench directory.
+It uses the existing Bharat credential section in `.env.local`, performs two GET requests, and
+reports row counts, validation results and print-patch status without storing clinical snapshots.
+
+#### Repeat potency rule
+
+Open **Auto Pex AI Settings → Repeat Potency Rule** to enable/disable automatic replacement and edit
+**Source Potency** and **Replacement Potency**. Defaults preserve Bharat's existing 30-to-36 rule.
+Values are positive whole-number potencies, not Strength values or potency scales. Exact matching,
+allowed-list checks, clinician review, historical preservation and exclusive-order scope always apply.
+Disabling replacement does not authorize blocked or unavailable medicines. Saving any of these settings
+invalidates pending drafts: regenerate them before approval. The migration seeds only missing settings
+and preserves a saved disabled state or custom potency pair. No Medication masters are changed.
+
+The current allowed medication list also governs the verified repeat potency rule. For an explicit
+repeat or a named continuation of a homeopathic medicine recorded at the configured source potency,
+keep that potency if it is still allowed. Otherwise, use the configured replacement potency only when exactly one allowed, active match
+has the same exact medicine identity, pack size, medicine class and dosage form, with one permitted
+linked Item. Names are matched conservatively; synonyms, ingredient mentions and fuzzy names do
+not establish identity. Strength is not used as potency. Historical source-potency records do not reauthorize
+a medicine omitted from the current catalog/additional list or blocked by enforced rules.
+
+The draft uses the resolved Medication and Item directly, with its existing schedule and directions;
+no separate potency-change notice is added. The historical prescription and Medication masters stay
+unchanged. Ambiguous names/items, missing matches and explicit requests for the source potency require
+clinician review. Exclusive orders take priority: syrup-only orders include neither potency.
+Generation and approval use the same resolution checks. Regenerate old drafts after prompt version
+`followup-v19-repeat-reference-review-text`. Regression coverage is in `auto_pex/ai/test_potency.py`
+and `auto_pex/ai/test_potency_settings.py`.
+
+Non-Arsenic mocks in `auto_pex/ai/test_nonarsenic_potency.py` cover Causticum, Bryonia Alba and
+Sulphur, including mixed repeats, ambiguous targets/Items, explicit 30 requests and syrup-only orders.
+To repeat the GET-only ERP verification from the bench directory, run
+`env/bin/python apps/auto_pex/auto_pex/tests/replay_bharat_potency_readonly.py`.
+It reads current Bharat settings, Medication masters and linked Items, then validates synthetic orders
+locally. It does not call a model or create, approve or change any ERP prescription. The fixture expects
+Arsenic Album, Causticum and Bryonia Alba at 36, and Sulphur at 30; a changed live catalog can fail these
+expectations and must be investigated rather than treated as authorization to update the ERP.
+
 #### Install and configure
 
 After updating the app, install its Python dependencies and migrate the target site:
@@ -98,7 +215,7 @@ The migration creates the `Auto Pex AI Reviewer` role and hides the legacy
    combines pasted mappings with active medications from historical prescriptions. To permit additional
    medications, list exact Medication IDs in **Additional Permitted Medications**.
    The deduplicated union of pasted, additional and historical medicines supports up to
-   150 entries. Larger catalogs fail explicitly rather than being truncated.
+   150 entries by default, controlled by Maximum Catalog Medicines. Larger catalogs fail explicitly rather than being truncated.
    Read permissions and active, supported medication checks still apply.
 6. Configure prompts, data and rules directly on the settings form. Workflow, model, credential and
    request-limit controls remain visible at the top as before. The 10 prompt, rule and data sections are
@@ -112,7 +229,7 @@ The migration creates the `Auto Pex AI Reviewer` role and hides the legacy
    - **Base Drafting Prompt** lets you edit the base drafting guidance. Use **Load Built-in
      Drafting Prompt** to start from the current built-in text, then edit and Save. Blank uses
      the built-in version. The application appends its mandatory output/evidence contract to
-     custom base prompts, and server validation still applies.
+     every base prompt, and server validation still applies.
    - **Clinical History and Data** contains interpretation guidance, history source, remote
      credentials, lookback and encounter limits. Interpretation guidance does not change which
      records are collected or grant access to additional records.
@@ -124,19 +241,18 @@ The migration creates the `Auto Pex AI Reviewer` role and hides the legacy
      the report reader. Every page must still be accounted for and unreadable content flagged.
    - The always-visible connection controls contain the drafting model, credential, response-token
      limit, timeout and retries. Token limits must be 1,000–32,000 and supported by the selected model.
-   - **Quantity Defaults** is an editable table: Medication, Linked Item, Duration, Count and Unit.
+   - **Unit Defaults** is an editable table: Medication, Linked Item, Duration and Unit. Legacy counts are hidden and ignored.
 
    The optional clinic guidance fields are appended to every prescription request and saved verbatim in
    its audit snapshot. Blank fields retain the existing behavior. All prompt fields combined have
    a 200,000-byte UTF-8 limit; oversized instructions fail instead of being truncated. Prompt
-   preferences cannot bypass source, medicine, Item, dosage or unit validation. Use the table
-   for exact count enforcement; prose alone does not create a deterministic pack rule.
+   preferences cannot bypass source, medicine, Item, dosage or unit validation. Use Medicine Form Rules for planned pack counts; prose alone does not create a deterministic pack rule.
 
-   Each quantity row requires a positive whole count, a linked active Item and an allowed PCS/Nos
-   unit. The medicine must already be permitted by the catalog/history. Clear current quantity
+   Each defaults row requires a linked active Item and a unit selected in Allowed Item Units (PCS/Nos by default). The medicine must already be permitted by the catalog/history. Clear current quantity
    overrides take precedence for that medicine; other rows retain their defaults. Editing a prompt
    or table row invalidates pending drafts through the configuration hash: save, then regenerate.
-   Existing approved prescriptions are unchanged. No clinic counts are installed automatically.
+   Existing approved prescriptions are unchanged. Bharat's form rules above govern planned packs;
+   the legacy table governs supplied units for other forms only. Changing a retired count has no effect on the configuration hash.
 
    Advanced restrictions remain under **Enforced Medicine Rules**, for example:
 
@@ -204,10 +320,11 @@ within the existing history limit. Later Orders and future-day records remain ex
 Sources include `encounter_type` and `created_at`; remote adapters should supply these fields
 for equivalent display. Same-day instructions participate in repeat-conflict detection.
 
-For explicit once/twice/three/four-times-daily directions, validation checks the selected
+For administration-schedule forms with explicit once/twice/three/four-times-daily directions, validation checks the selected
 ERP dosage definition has a usable schedule with the matching number of administrations.
 This bounded check does not interpret arbitrary regimens or choose a replacement dosage.
-Unchanged repeats also preserve baseline dosage, form and directions. Free-text directions
+Syrup and cream use planned packs in Dosage and validate written directions separately.
+Unchanged repeats preserve form and directions, and Drops retain their baseline schedule. Free-text directions
 are stored in `Drug Prescription.comment`; destination print formats must display that field.
 The targeted Bharat print fix in `auto_pex.ai.print_formats` displays saved free-text directions
 in all three medication tables. Nonblank `comment` takes precedence; blank comments retain the
@@ -232,37 +349,12 @@ data. Local Frappe HTML rendering, save/version checks, and standalone wkhtmltop
 the local ERP PDF endpoint still needs its missing built-asset manifest restored before an
 end-to-end print check. Live print acceptance remains pending deployment.
 
-For deterministic pack-count enforcement, use the **Quantity Defaults** table in settings.
-Existing `repeat_dispensing` entries in **Enforced Medication Rules** JSON remain supported;
-do not duplicate the same Medication/Item/duration in both places. To move a legacy count rule
-to the table, remove its `repeat_dispensing` entry while preserving other restrictions, then
-add its equivalent table row and save together. Duplicate rules fail visibly. Each entry
-uses an exact Medication, linked Item and duration; it applies only to an unambiguous
-unchanged repeat. For example, this represents the approved two-pack monthly rule for
-ED-10 when these exact identifiers and PCS are permitted on the target site:
-
-```json
-{
-  "ED-10 (SYRUP) 125ML": {
-    "repeat_dispensing": [
-      {
-        "drug_code": "ED-10 (SYRUP) 125ML",
-        "period": "30 Day",
-        "dispensing_quantity": 2,
-        "dispensing_uom": "PCS"
-      }
-    ]
-  }
-}
-```
-
-Configure the corresponding exact Item/duration entries for other approved products
-(such as the one-pack monthly drops). No quantity is inferred from bottle volume, product
-name or old blank supply fields. These rules do not change existing prescriptions or
-automatically install defaults into a site's settings. Prose-only quantity guidance still
-goes to the model but is not deterministic enforcement. Other durations and order intents
-need their own approved workflow; explicit changes/counts are never silently overwritten
-by a repeat default. PCS/Nos pack counts must be whole positive numbers.
+For repeat unit defaults on forms without a Medicine Form Rule, use **Unit Defaults**.
+Existing `repeat_dispensing` entries in **Enforced Medication Rules** remain supported for
+exact Item, duration and unit matching. Their old `dispensing_quantity` values are ignored.
+Do not duplicate the same Medication/Item/duration in both sources. Planned pack counts are
+configured through Medicine Form Rules, with explicit current-order overrides where enabled.
+No count is inferred from Strength or bottle volume; historical prescriptions remain unchanged.
 
 For a repeat with a different total quantity, enter a medicine-specific instruction in
 the current Order note/instructions or a supplied same-day Followup note/instructions:
@@ -281,13 +373,11 @@ separated by newlines, semicolons or `and`. `PC`/`PCS` normalize to `PCS`; `Nos`
 The chosen Item must permit that unit. Bottles, packs, missing units, fractional/negative
 counts, conflicting notes, additions and exclusions still require clarification.
 
-The resolved current count overrides `repeat_dispensing` for that medicine only. Other
-medicines retain their configured rules, and the prescription's medicine list, dosage,
-form and directions remain protected. Each override retains its instruction source in
-`proposal_validation.repeat_baseline.quantity_overrides`; the row must cite both its
-prescription baseline and a supporting current instruction. Generation, edits and approval
-validate the same count. Old history and other clinical fields are not quantity orders.
-Regenerate pending drafts after this prompt-policy update (`followup-v13-settings-prompts-quantities`).
+Current pack instructions remain evidence and must cite the current instruction and repeat
+prescription. Their unit overrides the matching default. For forms configured as Planned Packs,
+the current-order count is represented in Dosage. Administration schedules and directions remain
+protected. No separate dispensing count is requested or copied to the encounter.
+Regenerate pending drafts after this schema update (`followup-v20-no-dispensing-quantity`).
 
 - Save an eligible encounter with clinical notes; no readiness checkbox is required.
 - Keep **Submit Orders on Save** off while using this draft workflow; encounters with
@@ -456,12 +546,13 @@ columns and must be nonempty on every row. `code`, `name` and `drug_code` are op
 Double embedded quotes (`""`) inside quoted values. A UTF-8 BOM and Windows newlines are accepted.
 One row per exact Medication ID; codes must be unique ignoring case and cannot collide with another
 permitted Medication ID. Unknown/duplicate headers, duplicate mappings, missing values and malformed
-CSV fail visibly. Names are descriptive only; no fuzzy mapping, potency conversion or substitution occurs.
+CSV fail visibly. Names are descriptive only; CSV mapping never performs fuzzy matching or potency
+conversion. The separately verified repeat potency rule above uses exact permitted ERP identities.
 Optional `drug_code` must be an active Item linked to the exact Medication and restricts that mapping
 to that Item. Disabled/unsupported pasted medicines and invalid ERP mappings fail validation.
 
 The permitted ERP catalog is the deduplicated union of pasted IDs, **Additional Permitted Medications**
-and historical prescription IDs. The 150-medicine limit applies to the combined union before disabled
+and historical prescription IDs. The configured catalog limit (150 by default) applies to the combined union before disabled
 historical medicines are excluded. **Enforced Medication Rules** always apply, including blocked medicines
 and dosage/duration/item restrictions; a pasted formulation or prompt cannot override them. Conflicting
 proposals fail validation. Additional/history-only medicines retain their ERP identifiers but have no
@@ -495,28 +586,61 @@ results remain explicitly labelled and generate a clinician-review warning. Coun
 remote responses are additionally restricted to the configured date window/count. Each request derives the patient from the authorized encounter. Remote endpoints must
 still enforce the documented identity/source contract. A prior prescription is required.
 
-Draft rows retain the exact Medication and Item IDs, dosage/frequency schedule (`Prescription Dosage`),
-dosage form, duration, administration instructions, and **Dispensing Quantity / Unit**. Quantity must be
-positive and finite, and unit must be an exact ERP UOM. On approval these are stored as
-`Drug Prescription.auto_pex_dispensing_quantity` and `auto_pex_dispensing_uom` on all three medication-class
-tables. They are separate from dosage and medication strength. Free-text administration instructions go
-into `Drug Prescription.comment`; `sr_drug_instruction` is a Link and is not populated with arbitrary text.
-This change does not submit the encounter or create dispensing/billing orders.
+Draft rows retain the exact Medication and Item IDs, Dosage (`Prescription Dosage`),
+dosage form, duration, administration instructions and **Dispensing Unit**. The unit's existing
+optional/required setting and exact permitted ERP UOM validation remain in force. Approval writes
+`Drug Prescription.auto_pex_dispensing_uom`, master Strength and free-text directions in `comment`.
+It does not read, validate or write a dispensing quantity. Old quantity columns are retained,
+hidden and read-only for compatibility. Invoice scanning records the actual supplied quantity.
 
-Legacy prescriptions may have no drug code, a blank dispensing unit and a default quantity of zero.
-The provider receives `historical_prescription_candidates` with explicit aliases from
-`auto_pex_dispensing_uom` / `auto_pex_dispensing_quantity` to `dispensing_uom` / `dispensing_quantity`.
-Blank, zero, negative or invalid historical supply values are marked unresolved. The original history
-is preserved. These candidates describe past care, not instructions to repeat it.
+Legacy history remains stored unchanged. The AI receives quantity-free structured history and
+`historical_prescription_candidates`, including the existing `auto_pex_dispensing_uom` alias.
+These candidates describe past care, not instructions to repeat it. Old responses containing a
+quantity are preserved as raw audit evidence; the prepared draft ignores that retired field.
 
 A missing proposed drug code is completed only when the active medication's linked items, explicit
-pasted mapping and enforced rules leave exactly one permitted code. Existing nonblank codes are checked,
-not replaced. Multiple permitted codes remain ambiguous. No dispensing quantity or unit is defaulted
-from the medication, dosage, duration, form or the mere presence of a catalog entry. Supply must be
-supported by the current instructions or approved prescribing guidance; prose remains model guidance,
-not a deterministic calculation engine.
+pasted mapping and enforced rules leave exactly one permitted code. The same rule repairs a proposed
+code that exactly copies the Medication ID when that ID is not a permitted Item, such as BL-04.
+Other nonblank invalid codes are rejected. Multiple permitted codes remain ambiguous. No dispensing quantity or unit is defaulted
+from the medication, dosage, duration, form or the mere presence of a catalog entry. Planned packs
+are handled separately through the form-specific Dosage rules above.
 
-Every permitted Medication must have at least one active linked Item whose stock UOM is `PCS` or `Nos`.
+`REPEAT DONE` alone does not select a prescription. It produces **Needs Review** with no accepted
+medicine rows and lists submitted reference choices. The reviewer can open the current encounter,
+enter `Repeat prescription HLC-ENC-...` in its instructions, save and regenerate. Only one submitted
+prescription in that patient's supplied history can be selected. Every continuation must belong to
+the selected plan and cite it; regeneration cannot make a missing medicine valid by changing its citation.
+Unsubmitted or unknown references are rejected. Existing stale drafts remain stale.
+
+Preparation also reconciles detectable contradictions in global dose text and false missing-dispensing
+messages against the medicine rows and saved optional-unit policy. Individual medicine directions,
+unrelated clinical warnings and the raw provider response remain intact. Approval checks prose again,
+so a conflicting global dose instruction cannot be introduced during review.
+
+Read-only replay of the four reported drafts:
+`env/bin/python apps/auto_pex/auto_pex/tests/replay_bharat_draft_issues_readonly.py` from the bench directory.
+This applies local code to saved ERP draft snapshots, then tests explicitly mocked submitted-reference
+choices. It does not regenerate live drafts, call a model or approve a prescription. An Item-code fix
+does not bypass unrelated evidence errors in an old draft. Regression tests are in
+`auto_pex/ai/test_live_draft_regressions.py` and `auto_pex/tests/test_repeat_review.cjs`.
+
+Bharat acceptance mocks in `auto_pex/ai/test_bharat_acceptance.py` run the generation worker entry
+point with real catalog construction: 150 candidates succeed; 151 fails before the provider call.
+They also cover a blocked historical medicine with no Item and a registered-reviewer approval of
+syrup/cream rows at 2/3 UNIT with no dispensing quantity, Prx Ready, duplicate-approval rejection
+and no invoice access. The doctor identity and database are mocked; this is not staging login evidence.
+
+`auto_pex/tests/replay_bharat_approval_attachments_readonly.py` checks live doctor-role prerequisites,
+the configured approval status and attachment metadata. For the supported clinical PDF link it reads
+real bytes locally and runs the mixed-attachment mock using PDF text extraction and a simulated
+Payment Proof tag. It never changes the live tag or logs in as the doctor. An untagged payment image
+with no matching payment-row reference is not automatically identifiable and must not be excluded
+just because it is a screenshot. Real staging approval and AI report extraction remain separate checks.
+
+Every permitted Medication must have at least one active linked Item whose stock UOM is selected in Allowed Item Units (`PCS` and `Nos` by default).
+Blocked medicines are excluded before master/Item loading and the configured candidate limit. A blocked
+historical-only medicine without an Item cannot stop an unrelated order. Historical source-potency
+medicines omitted from the allowed list are also excluded; their old prescription evidence is retained.
 Catalog construction fails before the AI request when a mapping is missing, disabled, or uses another
 stock UOM; the restricted audit context lists the affected Medication IDs. Auto Pex sends only `PCS` and
 `Nos` as dispensing choices. For each drug code it permits the Item's stock UOM and, when configured with
@@ -524,11 +648,8 @@ a positive Item conversion factor, the other approved unit. Validation checks th
 drug code and reports the exact row, field, and allowed values. Unrelated global ERP UOM records such as
 length, area, temperature, and volume units are never prescription choices.
 
-If an otherwise valid proposal has unresolved dispensing fields, the result is **Needs Review** with
-the row number and exact field names, no accepted medication rows, and no encounter-status change.
-The reviewer records the approved total quantity and unit in current encounter notes or prescribing
-constraints and regenerates, or prescribes manually. Checking concerns reviewed cannot make this
-unable-to-draft result approvable. Other schema, source or catalog violations still fail validation.
+Dispensing Quantity never prevents review or approval. Dispensing Unit follows its saved setting. Invalid supplied units, other schema,
+source and catalog violations still fail validation. Clinical concerns still require clinician review.
 
 The exact provider proposal, response ID and usage are saved before validation. Restricted
 `context_json.proposal_validation` records the prepared proposal immediately before validation,
@@ -536,8 +657,8 @@ catalog-code adjustments, structured `{row, field, reason}` issues and the effec
 Failure messages identify the same row and field without echoing rejected clinical values.
 The synthetic regression exercises a Confirmed Repeat / Online / Order encounter with no reports,
 35 previous encounters, 33 legacy prescription rows and a 111-medication catalog. It also checks
-each required proposal field independently, unresolved-supply review, approval blocking and a
-valid explicitly supplied quantity. Its provider responses are mocked, not live AI output.
+each required proposal field independently, optional-supply review, approval checks and a
+preserved unit with retired quantity excluded. Its provider responses are mocked, not live AI output.
 
 Every generated draft saves its complete instructions (including the application prompt), raw pasted
 catalog, history and ERP catalog snapshots. Audit snapshots exclude credentials and cannot be edited
@@ -587,7 +708,7 @@ The external-storage update uses prompt version `followup-v7-external-report-sto
 restart both. Regenerate pending drafts after deployment; old failed drafts remain audit records.
 Install the updated Python dependencies and run the normal site migration, whose `after_migrate` hook
 creates the File purpose field. Existing files are not automatically reclassified. The saved configuration
-records the shared 150-medicine catalog limit separately from the per-prescription medicine limit.
+records the configured catalog limit (150 by default) separately from the per-prescription medicine limit.
 
 For acceptance, retain both historical attachments, classify the staff-confirmed payment File, then use
 **Regenerate** as the original authorized reviewer. Check the new draft's `excluded_attachments` for the
@@ -611,8 +732,8 @@ The reader preserves dates, values, units, reference ranges, impressions and cli
 Report text is untrusted clinical data, never prescribing instructions. Every page must be returned in order.
 Unreadable clinical content, missing pages, incomplete responses, encrypted PDFs, unsupported/damaged files,
 permission failures and excessive input sizes stop generation before a prescription request. No report is
-silently skipped or truncated. Supported bounds: 20 files, 10 MiB per file, 40 MiB total; 20 pages per PDF,
-100 pages total; single-frame images up to 25 million pixels; extracted text up to 120,000 UTF-8 bytes per
+silently skipped or truncated. Configurable defaults: 20 files, 10 MiB per file, 40 MiB total; 20 pages per PDF,
+100 pages total. Fixed safety limits: single-frame images up to 25 million pixels; extracted text up to 120,000 UTF-8 bytes per
 report, also subject to the existing 150,000-character combined context limit. Reduce the history range or
 supply clearer/smaller files if limits are exceeded. Office documents need to be exported to PDF.
 
@@ -735,3 +856,118 @@ Pre-commit is configured to use the following tools for checking and formatting 
 ### License
 
 mit
+
+
+### Editable operational settings
+
+Auto Pex AI Settings now includes collapsible sections for catalog/report limits, allowed Item units,
+eligible encounter route, payment attachment mappings, and print/background processing. Existing
+prescription form rules, potency policy, review/approval checks and invoice behavior are unchanged.
+
+| Setting | Installation default | Accepted range / choices |
+| --- | --- | --- |
+| Maximum Catalog Medicines | 150 | 1–1,000; distinct from Maximum Draft Medications |
+| Maximum Report Files | 20 | 1–100 |
+| Maximum Report Size per File | 10 MiB | 1–50 MiB |
+| Maximum Total Report Size | 40 MiB | 1–200 MiB; at least the per-file limit |
+| Maximum Pages per PDF | 20 | 1–100 |
+| Maximum Total Report Pages | 100 | 1–500; at least the per-PDF limit |
+| Allowed Item Units | PCS, Nos | UOM selector table; active linked Item and positive conversion remain required |
+| Encounter route | Order / Online / Repeat | Encounter type/place dropdowns use Patient Encounter metadata; sales type links to SR Sales Type |
+| Payment Attachment Mappings | Existing payment fields, table and child DocTypes | Mapping type dropdown plus exact field/DocType name; no filename guessing |
+| Prescription Print Format | Bharat Patient Encounter | Compatible custom Patient Encounter format for the explicit directions-maintenance command |
+| Background Generation Timeout | 10,800 seconds | 60–21,600 seconds; newly queued jobs |
+
+Saving settings never applies a print-template patch or changes ERP print defaults. The maintenance
+helper refuses incompatible HTML. Explicit Clinical Report classification overrides an inferred
+payment field; explicit Payment Proof files remain excluded. Removing payment mappings is an
+intentional change to classification, not permission to access files from another patient.
+
+All effective operational choices are included in draft configuration audits and settings fingerprints.
+Changing them requires pending drafts to be regenerated. Configured resource limits reject excess
+data instead of silently trimming it; fixed request, extraction-text, image-size and storage-security
+limits still apply. Raising a limit does not guarantee that a model can process the larger payload.
+
+Deployment: migrate the target site and restart its web/worker processes after updating the app.
+The post-model-sync `add_operational_policy` patch seeds defaults once, preserves existing choices,
+and never creates or modifies Medication, Item, prescription or invoice records. Unit Defaults now
+uses a UOM Link selector instead of the former PCS/Nos Select; legacy UOM casing is reconciled to the
+configured canonical units. Settings require existing UOM and sales-type masters on the target site.
+
+Local verification for this change: 279 Python tests and 17 JavaScript tests passed. Coverage includes
+configured catalog limits exercised through the actual worker,
+configured attachment count/size/page rejection, payment mapping precedence, linked Item/UOM checks,
+route-controlled buttons, queue timeout, settings audit/staleness, and rollback-only settings-save,
+migration-idempotence and print-render checks. A read-only Bharat replay passed 33 worker/approval/
+prescription-row print mocks using live masters (20 GETs, zero remote writes and zero model calls).
+This replay does not establish live AI behavior or a real clinician approval. Bharat still had no
+saved Oil rule and still needed its print-directions update at the time of this check.
+
+### Lightweight draft storage and review
+
+Drafts now keep prescription rows, review decisions and small references to their evidence.
+The six large audit fields (clinical context, catalog, configuration, encounter input, original
+AI response and usage) move to immutable **Auto Pex AI Audit Snapshot** records in the same
+database. Evidence remains JSON internally, but is gzip-compressed, base64-encoded and checked
+against its original SHA-256 hash. The exact original text is recoverable. Identical catalogs
+and configurations are shared across drafts; patient evidence is deduplicated only within the
+same patient. No evidence is deleted or sent to an external storage service.
+
+Opening a draft loads the current order, comparison prescription, proposed rows and findings.
+**Load full history and reports** loads the remaining clinical history when requested.
+**View audit details** loads one selected evidence field. **View audit events** pages through
+20 events at a time and allows inspection of original events or before/after evidence. These
+responses stay outside the editable form document and are not sent back during ordinary saves.
+Failed or stale initial evidence loads do not expose approval controls.
+
+New Version records retain clinician changes and snapshot references instead of copying large
+JSON blobs. Legacy Version data can be compressed without losing its original content. Small
+immutable source indexes preserve access checks for current and historical evidence. The list
+permission query batches these indexes and reuses permission checks within that request; it
+still evaluates candidate drafts, but no longer loads large contexts for converted records.
+Audit endpoints recheck draft/source access on every request. Snapshots and source indexes have
+no ordinary user access through their DocTypes.
+
+Medicine rules, repeat/potency handling, source validation, clinician approval, prescription
+printing and invoice scanning are unchanged. No Medication, Item or historical prescription
+master data is migrated. Dispensing Quantity remains excluded from the active workflow.
+
+Deployment and existing-data conversion are separate steps. After updating the app, run the
+normal site migration to create the two storage DocTypes and draft reference fields, then
+restart web/worker processes. New saves use compressed storage automatically. Convert existing
+drafts in bounded batches using these commands on the **intended site**:
+
+```bash
+bench --site YOUR_SITE execute auto_pex.ai.audit_migration.migrate --kwargs '{"limit":50,"dry_run":true}'
+bench --site YOUR_SITE execute auto_pex.ai.audit_migration.migrate --kwargs '{"limit":50,"dry_run":false}'
+```
+
+Repeat the second command until `candidates` is zero; inspect any reported errors before
+continuing. Each draft is locked and verified independently. A failed draft conversion rolls
+back without discarding evidence. Queued/Generating drafts are skipped; revisit them after
+their jobs finish. IDs, timestamps, status, medicine rows and validation fingerprints are
+preserved. Optional `draft_names` restricts a batch to selected IDs. Conversion is an explicit
+Administrator maintenance operation, not a browser endpoint or automatic deployment patch.
+
+Before rolling back application code, pause generation and edits and restore the inline data
+with `auto_pex.ai.audit_migration.restore`, using the same limit/dry_run/draft_names arguments.
+Repeat until no converted candidates remain, and ensure active jobs have finished first.
+Restore also reinstates original archived Version data. Snapshots and indexes remain retained;
+the optimized application would compact a restored draft again on its next normal save.
+
+Local verification: 286 Python tests and 21 JavaScript tests passed, plus transactional site
+checks for snapshot integrity, deduplication, reviewer saves, compact Versions, byte-exact
+migration/restore, failed-migration rollback and preserved source permissions. Synthetic site
+fixtures are rolled back. These tests do not establish production page latency or savings;
+actual reduction depends on content and repetition. Freed database space may be reused without
+immediately shrinking database files on disk. This implementation does not delete old drafts,
+apply a retention policy, or modify Bharat's production data.
+
+The read-only Bharat replay was also rerun: 33 local worker/approval/print mocks passed using
+live masters, with 20 GET requests, zero remote writes and zero model calls. Bharat still needs
+its saved Oil form rule and print-directions update; the replay supplies these only inside mocks.
+
+```bash
+bench --site YOUR_LOCAL_SITE execute auto_pex.ai.test_audit_site_integration.run
+node --test auto_pex/tests/test_audit_loading.cjs
+```

@@ -7,7 +7,13 @@ from unittest.mock import MagicMock, patch
 import frappe
 
 from auto_pex.ai import history, pasted_catalog, provider, test_followup, workflow
-from auto_pex.ai.schema import DraftError, encounter_snapshot, fingerprint, validate_proposal
+from auto_pex.ai.schema import (
+	DraftError,
+	encounter_snapshot,
+	fingerprint,
+	validate_proposal,
+	without_dispensing_quantity,
+)
 from auto_pex.ai.test_followup import Base, Doc, catalog, context, encounter, proposal, settings
 
 
@@ -99,9 +105,12 @@ class CatalogRequirementsTests(Base):
 		with patch.object(provider, "request_json", return_value=response) as request:
 			provider.generate(context(), catalog(), config)
 		payload = request.call_args.kwargs["json"]
-		self.assertTrue(payload["instructions"].endswith(config.prescribing_constraints))
+		self.assertIn(config.prescribing_constraints, payload["instructions"])
+		self.assertTrue(payload["instructions"].endswith(provider.DRAFT_CONTRACT))
 		self.assertEqual(json.loads(payload["input"])["medicine_catalog_text"], config.medicine_catalog)
-		self.assertEqual(json.loads(payload["input"])["clinical_context"], context())
+		self.assertEqual(
+			json.loads(payload["input"])["clinical_context"], without_dispensing_quantity(context())
+		)
 		with patch.object(provider, "request_json") as request:
 			with self.assertRaisesRegex(DraftError, "Complete AI request"):
 				provider.generate({"oversized": "x" * pasted_catalog.MAX_REQUEST_BYTES}, catalog(), config)
@@ -120,11 +129,11 @@ class CatalogRequirementsTests(Base):
 		self.assertEqual(limited["previous"][0]["id"], "PREV-1")
 
 	def test_quantity_and_unit_validation_and_snapshot_freshness(self):
-		for quantity in (0, -1, float("nan"), float("inf"), True, "30"):
+		for quantity in (-1, float("nan"), float("inf"), True, "30"):
 			value = proposal()
 			value["items"][0]["dispensing_quantity"] = quantity
-			with self.subTest(quantity=quantity), self.assertRaises(DraftError):
-				validate_proposal(value, {"PREV-1"})
+			with self.subTest(quantity=quantity):
+				self.assertNotIn("dispensing_quantity", validate_proposal(value, {"PREV-1"})["items"][0])
 		value = proposal()
 		value["items"][0]["dispensing_uom"] = "INVENTED"
 		with self.assertRaises(DraftError):
